@@ -195,6 +195,17 @@ DEFAULTS: dict[str, Any] = {
         "voldom_gate_n": 180,
         "voldom_gate_q": 0.8,
         "voldom_gate_window": 1080,
+        # 2026-11-28：可选波动反馈（杠杆效应）方向闸门（默认关闭；回测与模拟盘 / 实盘同一函数 qtw/volfb_gate.block_mask）。
+        # 每币官方永续 4h：rho = 近 90 根里「前一天收益」与「随后一天绝对收益路径」的相关，在前 540 根（90 天）里的分位 p：
+        # p ≤ 0.2（下跌放波动 = 上行脆弱）不新开多，p ≥ 0.8（上涨放波动 = 轧空风险）不新开空（align）。研究（scratch/levfb4h/run.py、
+        # output/research_volatility_feedback_gate_4h.csv、docs/volatility_feedback_gate_4h.md）：先验 lf_bk_W180_q0.2_align 0/9、回退 0/9 否决；
+        # 非先验 lf_coin_W90_q0.2_align 9/9，2026-03 后 OKX d8 +75.1% vs +72.4%、Gate +76.1% vs +72.8%，深未见三段更好、13 个安慰剂 ≤ 4/9、
+        # q 0.15/0.25 邻域 9/9、7/9、未调参 new8 两所 pre/post 都更好，但 W 120/270 邻域 1/9、逐月 4/4、5/3（< 6/9）→ 弱观察，
+        # 只做纸面前向检验（8804 paper-volfb）。环境变量 QTW_VOLFB_GATE=1 强制开启。
+        "volfb_gate_enabled": False,
+        "volfb_gate_w": 90,
+        "volfb_gate_q": 0.2,
+        "volfb_gate_window": 540,
         # 2026-11-10：可选浮盈加仓（默认关闭）。前一根收盘浮盈 ≥ pyramid_r × R 时加仓一次，规模 pyramid_frac × 原名义，止损不动。
         # 12 组邻域整段全优于基线，但前推后 6 段只高约 0.5 个百分点，未达到改默认的标准。0=关闭（仅回测生效）
         "pyramid_r": 0.0,
@@ -358,6 +369,8 @@ def load() -> dict:
             out["strategy"]["levtok_gate_enabled"] = True  # 纸面前向检验实例（paper-levtok）用环境变量强制开启杠杆代币多空比闸门
         if str(os.environ.get("QTW_VOLDOM_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["voldom_gate_enabled"] = True  # 纸面前向检验实例（paper-voldom）用环境变量强制开启主流币成交额主导度闸门
+        if str(os.environ.get("QTW_VOLFB_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
+            out["strategy"]["volfb_gate_enabled"] = True  # 纸面前向检验实例（paper-volfb）用环境变量强制开启波动反馈方向闸门
         out["strategy"]["fast_exit_tf"] = "off"  # 已存的旧值（5m / 10m / 1d）也不生效，见 validate() 注释
         for k in ("live_enabled", "okx_demo", "gate_testnet"):  # 旧存档里的字符串 "false" 不能被当成 True（实盘闸门 / 模拟盘开关）
             out["live"][k] = _as_bool(out["live"].get(k, DEFAULTS["live"][k]))
@@ -564,6 +577,16 @@ def validate(s: dict) -> dict:
     st["voldom_gate_window"] = int(st.get("voldom_gate_window", 1080) or 1080)
     if not 180 <= st["voldom_gate_window"] <= 3000:
         raise ValueError("成交额主导度闸门分位窗口需在 180–3000 根之间")
+    st["volfb_gate_enabled"] = _as_bool(st.get("volfb_gate_enabled", False))
+    st["volfb_gate_w"] = int(st.get("volfb_gate_w", 90) or 90)
+    if not 30 <= st["volfb_gate_w"] <= 1080:
+        raise ValueError("波动反馈闸门相关窗口需在 30–1080 根之间")
+    st["volfb_gate_q"] = float(st.get("volfb_gate_q", 0.2) or 0.2)
+    if not 0.01 <= st["volfb_gate_q"] <= 0.45:
+        raise ValueError("波动反馈闸门分位阈值需在 0.01–0.45 之间")
+    st["volfb_gate_window"] = int(st.get("volfb_gate_window", 540) or 540)
+    if not 180 <= st["volfb_gate_window"] <= 3000:
+        raise ValueError("波动反馈闸门分位窗口需在 180–3000 根之间")
     st["staged_entry_f1"] = float(st.get("staged_entry_f1", 0) or 0)
     if st["staged_entry_f1"] and not 0.05 <= st["staged_entry_f1"] <= 0.95:
         raise ValueError("分批入场首笔比例需为 0（关闭）或 0.05–0.95")

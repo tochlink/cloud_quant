@@ -340,6 +340,18 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         vd_info.update(blocked_long_bars=int(VBL.sum()), blocked_short_bars=int(VBS.sum()), nan_bars=int(np.isnan(_vp).sum()), bars=int(len(idx)))
         LGB = np.asarray(LGB, dtype=bool) | VBL
         DBS = np.asarray(DBS, dtype=bool) | VBS
+    # 可选波动反馈（杠杆效应）方向闸门（volfb_gate_enabled，默认关）：与引擎同一函数 volfb_gate.block_mask，逐币用本币官方永续 4h 收盘；
+    # 第 j 根（信号 K 线）分位 p ≤ q 拦该币新开多、p ≥ 1−q 拦该币新开空（第 i 根开盘入场用 [i−1]）。历史不足时失败开放（不拦）。
+    fb_info = {"enabled": bool(st.get("volfb_gate_enabled", False))}
+    FBL: dict = {}
+    FBS: dict = {}
+    if fb_info["enabled"]:
+        from . import volfb_gate as FBG
+        _om = pd.DatetimeIndex(pd.to_datetime(idx, utc=True)).as_unit("ms").asi8
+        for _s in syms:
+            FBL[_s], FBS[_s], _fp = FBG.block_mask(st, _om, (data.get("perp") or {}).get(_s))
+        fb_info.update(blocked_long_bars=int(sum(int(v.sum()) for v in FBL.values())),
+                       blocked_short_bars=int(sum(int(v.sum()) for v in FBS.values())), bars=int(len(idx)), symbols=len(FBL))
     MK = {"long": "perp" if t_mode == "perp_both" else "spot", "short": "perp"}
     # 可选动态多空风险平价 up（ls_parity_cap，0 = 关闭）：按上一根已收盘合成信号把较小一侧信号书的单币风险 / 权重乘数放大到与较大一侧相同（≤ cap 倍）
     lsp_c = float(st.get("ls_parity_cap", 0) or 0)
@@ -539,6 +551,8 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
                 continue
             if sg < 0 and DBS[i - 1]:
                 continue
+            if FBL and (sg > 0 and FBL[s][i - 1] or sg < 0 and FBS[s][i - 1]):
+                continue
             if not trend_ok(sg, P(sd, "close", s)[i - 1], P(sd, "trend_ma", s)[i - 1], st.get("trend_ma", 0)):
                 continue
             if not chop_ok(P(sd, "chop", s)[i - 1], int(st.get("chop_n", 0) or 0), float(st.get("chop_max", 50) or 50)):
@@ -556,6 +570,8 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
             if s in pos or s in want:
                 continue
             if d > 0 and (RGL[i - 1] or LGB[i - 1] or not rk["allow_spot_long"]) or d < 0 and (not rk["allow_perp_short"] or DBS[i - 1]):
+                continue
+            if FBL and (d > 0 and FBL[s][i - 1] or d < 0 and FBS[s][i - 1]):
                 continue
             sd = side_of(d)
             z = size(side=sd, equity=eq_prev, price=P(sd, "open", s)[i], atr=P(sd, "atr", s)[i - 1],
@@ -851,6 +867,7 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         "backstop_gate": bg_info,
         "levtok_gate": lt_info,
         "voldom_gate": vd_info,
+        "volfb_gate": fb_info,
         "btc_regime_symbol": rg_sym,
         "spot_signal_long_bars": int(sum((PX["spot"]["signal"][s][warm:] == 1).sum() for s in syms)),
         "perp_signal_short_bars": int(sum((PX["perp"]["signal"][s][warm:] == -1).sum() for s in syms)),
