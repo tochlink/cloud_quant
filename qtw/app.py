@@ -173,6 +173,8 @@ async def lifespan(_app: FastAPI):
     _montag.start()
     from . import levtier_shadow as _levtier  # #20 币安永续保证金档位收紧公告做空影子（默认关；QTW_SHADOW_LEVTIER=1 才启动，测试模式永不启动）
     _levtier.start()
+    from . import marginadd_shadow as _marginadd  # #21 币安杠杆新增交易对公告做空影子（默认关；QTW_SHADOW_MARGINADD=1 才启动，测试模式永不启动）
+    _marginadd.start()
     if _kick_after_freeze not in stream._on_host_freeze:
         stream._on_host_freeze.append(_kick_after_freeze)
     stream.start()
@@ -215,6 +217,11 @@ async def lifespan(_app: FastAPI):
         try:
             from . import levtier_shadow
             levtier_shadow.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from . import marginadd_shadow
+            marginadd_shadow.stop()
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -963,6 +970,13 @@ def shadow_levtier():
     """#20 币安官方永续保证金档位收紧公告做空影子子账本状态（纸面，不计入主账本）。"""
     from . import levtier_shadow
     return ok(levtier_shadow.status())
+
+
+@app.get("/api/shadow/marginadd")
+def shadow_marginadd():
+    """#21 币安官方杠杆新增交易对公告做空影子子账本状态（纸面，不计入主账本）。"""
+    from . import marginadd_shadow
+    return ok(marginadd_shadow.status())
 
 
 @app.get("/api/shadow/unlock")
