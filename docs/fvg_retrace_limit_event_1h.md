@@ -1,4 +1,4 @@
-# 短线新族：1h 公允价值缺口（FVG，三根 K 线位移失衡）回补限价单事件（2026-11-28 ~11:20 PST，研究，不改默认；否决）
+# 短线新族：1h 公允价值缺口（FVG，三根 K 线位移失衡）回补限价单事件（2026-11-28 ~11:05 PST，研究，不改默认；否决）
 
 ## 查重
 docs/STRATEGY_FORMULAS.md、docs/*.md、output/research_*.csv（1,469 个）、scratch/ 目录：`fair value gap|FVG|ICT|失衡区|liquidity void|三根K` 0 命中。最近的已测族：前日 / 周 / 月高低点突破、枢轴位、整数关口、Donchian / turtle soup、UTC 开盘区间、1h VWAP 回补、maker 区间网格、maker 限价入场（默认书执行层）、15m 影线回补、薄量冲击。FVG 用的是「第 i 根低点 > 第 i−2 根高点」这一三根结构缺口作为价位，并用被动 maker 限价在缺口内挂单（入场费 2 bps），是新的事件定义 + 执行方式，不是重复。
