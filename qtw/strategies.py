@@ -359,6 +359,21 @@ STRATEGIES: list[dict] = [
      "params": {"fix_window": 120, "fix_z": 2.0, "hold": 24}, "signal": sig_cny_fix_basket,
      "overrides": {"interval": "1h", "atr_stop_mult": 50.0, "name_vol_target": 0.0, "slow_ma": 150},
      "risk_overrides": {"max_weight_per_name": 0.0625, "max_risk_per_trade": 0.05}},
+    # #22 / #23：#13 / #14 同信号 + P&L 自适应仓位乘子（qtw/pnl_adapt.py；仅影子子账本，实盘强制关；研究否决，只做纸面前向对照）
+    {"id": "capitulation_1h_pnl", "no": 22, "name": "#13 + 自身 P&L 自适应仓位（短线 1h，对照）", "interval": "1h", "kind": "短线·事件",
+     "desc": "信号 / 持有 / 止损与 #13 完全相同；入场前按本子账本已平仓事件的未缩放篮子收益算乘子 mult = clip(1 + k(E_N − mu)/s, 0.25, 1.5)"
+             "（N = 3, k = 0.5, s = 200 bps，顺势；不足 N + 3 笔乘子 1），整篮同乘。研究否决（docs/pnl_adapter_capitulation_1h.md），只作 #13 的纸面对照。",
+     "params": {"lookback": 24, "drop": 0.10, "hold": 24, "breadth": 0.875}, "signal": sig_capitulation,
+     "pnl_adapt": {"N": 3, "k": 0.5, "s": 0.02, "lo": 0.25, "hi": 1.5, "sgn": 1},
+     "overrides": {"interval": "1h", "atr_stop_mult": 50.0, "name_vol_target": 0.0, "slow_ma": 150},
+     "risk_overrides": {"max_weight_per_name": 0.0625, "max_risk_per_trade": 0.05}},
+    {"id": "capitulation_dvol_1h_pnl", "no": 23, "name": "#14 + 自身 P&L 自适应仓位（短线 1h，对照）", "interval": "1h", "kind": "短线·事件",
+     "desc": "信号 / 持有 / 止损与 #14 完全相同；仓位乘子同 #22。研究否决（docs/pnl_adapter_capitulation_1h.md），只作 #14 的纸面对照。",
+     "params": {"lookback": 24, "drop": 0.10, "hold": 48, "breadth": 0.875, "dvol_currency": "ETH", "dvol_window": 168, "dvol_z": 3.0},
+     "signal": sig_capitulation_dvol,
+     "pnl_adapt": {"N": 3, "k": 0.5, "s": 0.02, "lo": 0.25, "hi": 1.5, "sgn": 1},
+     "overrides": {"interval": "1h", "atr_stop_mult": 50.0, "name_vol_target": 0.0, "slow_ma": 150},
+     "risk_overrides": {"max_weight_per_name": 0.0625, "max_risk_per_trade": 0.05}},
 ]
 BY_ID = {s["id"]: s for s in STRATEGIES}
 
@@ -430,6 +445,12 @@ VERDICTS.setdefault("cny_fix_basket_1h", {"status": "观察", "reason": ("弱观
     "全网格 8/8 可用格 22 个 vs 平移 ±5/±20/±60 日安慰剂 2–11 个；随机日安慰剂分位 train 0.82 / test 0.89 / post 1.00。"
     "但 t 值都 < 2（0.8 / 0.7 / 1.7）、2022 年 −86 bps、post 逐月 3/7 正且靠 8/20、9/3 两笔，故只进影子子账本做真实纸面前向检验，不改默认。"
     "CSV：output/research_pboc_cny_fixing_shock_event_1h.csv、output/research_pboc_cny_fixing_shock_event_1h_supp.csv。")})
+
+_PNL_V = ("弱观察（短线，纸面对照，P&L 自适应仓位已被研究否决）。2026-11-28 研究（scratch/pnladapt）：OKX / Gate 官方 1h 永续，真实 + 压力费，"
+          "预注册 18 格 N×k×顺逆；顺势在 deep / test 段全部差于未缩放基线，post 事件太少无法检验，打乱乘子安慰剂分位 < 0.5。"
+          "只进影子子账本做真实纸面对照（live 强制关）。CSV：output/research_pnl_adapter_capitulation_1h.csv。")
+VERDICTS.setdefault("capitulation_1h_pnl", {"status": "观察", "reason": _PNL_V})
+VERDICTS.setdefault("capitulation_dvol_1h_pnl", {"status": "观察", "reason": _PNL_V})
 
 
 def strategy_cfg(cfg: dict, sid: str) -> dict:

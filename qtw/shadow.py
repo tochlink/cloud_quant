@@ -20,6 +20,7 @@ import pandas as pd
 from . import db
 from . import settings as S
 from . import logtable as LT
+from . import pnl_adapt as PA
 from . import strategies as R
 from .risk import scale_to_room, size
 from .strategy import name_vol_mult
@@ -216,6 +217,8 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
                 reason = "信号转空仓" if want == "flat" else "信号反转"
             px, src = _px(venue, s, p["market"], last[p["market"]][s]["close"])
             pnl = _close(c, b, s, px, reason, when, src)
+            if spec.get("pnl_adapt") is not None:
+                PA.record_close(b, b["trades"][-1])
             ev.append(f"{s} 平{('多' if p['side'] == 'long' else '空')} @{px:.6g}")
             rows["close"].append([s, _mk_cn(p["side"], p["market"], "平"), f"{p['entry']:.6g}", f"{px:.6g}", f"{pnl:+.2f}"])
         for s in list(b["blocked"]):
@@ -225,6 +228,9 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
         gross = sum(abs(p["qty"]) * _mark(b, s, p) for s, p in b["positions"].items())
         want = {}
         stale = {}
+        pa_mult, pa_info = 1.0, None
+        if spec.get("pnl_adapt") is not None:
+            pa_mult, pa_info = PA.multiplier(b.get("adapt_hist", []), PA.params(spec["pnl_adapt"]))
         for s, g in sig.items():
             if not g or s in b["positions"] or s in b["blocked"]:
                 continue
@@ -250,8 +256,8 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
             nv = float(st.get("name_vol_target", 0) or 0)
             m = float(name_vol_mult(cl.to_numpy(), nv, int(st.get("name_vol_lookback", 120) or 120))[-1]) if nv else 1.0
             px, src = _px(venue, s, mkt, cl.iloc[-1])
-            z = size(side=side, equity=eq, price=px, atr=atr, max_risk=float(rk["max_risk_per_trade"]) * m,
-                     max_weight=float(rk["max_weight_per_name"]) * m, atr_mult=float(st["atr_stop_mult"]))
+            z = size(side=side, equity=eq, price=px, atr=atr, max_risk=float(rk["max_risk_per_trade"]) * m * pa_mult,
+                     max_weight=float(rk["max_weight_per_name"]) * m * pa_mult, atr_mult=float(st["atr_stop_mult"]))
             if z.notional > 0:
                 want[s] = (side, mkt, px, src, z, ages.get(s))
         alloc = scale_to_room({s: w[4].notional for s, w in want.items()}, eq * float(rk["max_gross_exposure"]) - gross, _fee(c, "spot"))
@@ -272,6 +278,8 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
             b["positions"][s] = {"symbol": s, "side": side, "market": mkt, "qty": n / px, "entry": px, "stop": z.stop_price,
                                  "notional": n, "fee_in": f, "entry_time": when, "entry_src": src, "venue": venue, "strategy": sid,
                                  "signal_bar": bar_t(age or 0), "late_bars": int(age or 0)}
+            if pa_info is not None:
+                b["positions"][s]["pnl_mult"] = pa_mult
             if event:
                 tb = _ts(bar_t(age or 0))
                 if tb is not None:
@@ -280,6 +288,9 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
             b["marks"][s] = {"px": px, "t": when}
             ev.append(f"{s} {_mk_cn(side, mkt, '开')} {n:.1f}U @{px:.6g}")
             rows["open"].append([s, _mk_cn(side, mkt, "开"), f"{n:.1f}", f"{px:.6g}"])
+        if pa_info is not None and want:
+            b["last_pnl_adapt"] = {**pa_info, "at": when}
+            ev.append(f"P&L 自适应乘子 {pa_mult:.2f}（{pa_info['why']}，历史 {pa_info['n_hist']} 笔）")
         b["last_decision"] = {"at": when, "events": ev, "signals": sig}
         _save(sid)
     return ev
