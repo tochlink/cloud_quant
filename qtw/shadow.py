@@ -344,7 +344,7 @@ def _run_bar(sid: str, venue: str, interval: str, close_ms: int) -> None:
         cfg = S.load()
         if cfg["venue"] != venue:
             return
-        fr, err = mcache.many(venue, cfg["symbols"], interval, 1500)
+        fr, err = mcache.many(venue, cfg["symbols"], interval, int(R.BY_ID.get(sid, {}).get("bars") or 1500))  # 需要长历史的策略（#24：12 周同时段）可在登记里设 bars
         if not fr.get("spot") or not fr.get("perp"):
             log.warning("shadow %s: 行情获取失败 %s", sid, err)
             return

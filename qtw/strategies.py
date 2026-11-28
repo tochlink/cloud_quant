@@ -200,6 +200,55 @@ def sig_capitulation(ind, idx, syms, p):
     return {s: st.copy() for s in syms}
 
 
+def sig_thick_hour_shock_fade(ind, idx, syms, p):
+    """#24 热时段季节性冲击反转（短线，1h，逐币）：用永续已收盘 1h K 线。
+    r_i = ln(C_i / C_{i−1})；scale_i = 前 W 周同一周内小时（i−168k，k=1..W）|r| 的均值（有效 ≥ min_weeks 周）；z = r_i / scale_i；
+    rel_i = 同一周内小时前 W 周成交量中位数 / 前 vol_window 根（截至 i−1）全部成交量中位数（至少 vol_min 根）。
+    事件：|z| ≥ k 且 rel ≥ 1/tau（结构性「热」时段，如美股开盘 / 美国数据时段）→ 反向（fade，d = −sign(r_i)），
+    第 i+1 根开盘入场，持有 H 根（第 i+1+H 根开盘离场）；同币持仓期内不重复触发（下一次最早在 i+1+H）。
+    时间轴按连续 1h 根计（与研究 scratch/thinhour1h/run.py 相同：同周内小时 = 往前 168 根的整数倍）。"""
+    W, mw, tau, k, H = int(p["weeks"]), int(p["min_weeks"]), float(p["tau"]), float(p["k"]), int(p["hold"])
+    vw, vmin = int(p["vol_window"]), int(p["vol_min"])
+    src = ind.get("perp") or ind["spot"]
+    out = {}
+    for s in syms:
+        d = src[s] if s in src else ind["spot"][s]
+        c = d["close"].astype(float).to_numpy()
+        v = d["volume"].astype(float).to_numpy() if "volume" in d else np.full(len(c), np.nan)
+        n = len(c)
+        st = np.zeros(n, dtype=int)
+        if n < 168 * mw + 2:
+            out[s] = st
+            continue
+        r = np.full(n, np.nan)
+        with np.errstate(all="ignore"):
+            r[1:] = np.log(c[1:] / c[:-1])
+        a = np.abs(r)
+        A = np.full((W, n), np.nan)
+        V = np.full((W, n), np.nan)
+        for j in range(1, W + 1):
+            if 168 * j < n:
+                A[j - 1, 168 * j:] = a[:-168 * j]
+                V[j - 1, 168 * j:] = v[:-168 * j]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            scale = np.where(np.isfinite(A).sum(0) >= mw, np.nanmean(A, 0), np.nan)
+            vslot = np.where(np.isfinite(V).sum(0) >= mw, np.nanmedian(V, 0), np.nan)
+            vall = pd.Series(v).shift(1).rolling(vw, min_periods=vmin).median().to_numpy()
+            z = r / np.where(scale > 0, scale, np.nan)
+            rel = vslot / vall
+            ev = (np.abs(z) >= k) & (rel >= 1.0 / tau)
+        i = 0
+        while i < n:
+            if ev[i] and np.sign(r[i]) != 0:
+                st[i:min(n, i + H)] = -int(np.sign(r[i]))
+                i += H + 1
+            else:
+                i += 1
+        out[s] = st
+    return out
+
+
 def sig_capitulation_dvol(ind, idx, syms, p):
     """#14 投降 ∪ 隐含波动冲击（短线，1h）：第 i 根收盘时满足任一 → 事件，第 i+1 根开盘等权做多全部币，持有 H 根，持仓期内不重复触发。
     ① #13 投降：篮子 L 根对数收益均值 ≤ −X 且至少 ceil(b×n) 个币下跌；
@@ -359,6 +408,16 @@ STRATEGIES: list[dict] = [
      "params": {"fix_window": 120, "fix_z": 2.0, "hold": 24}, "signal": sig_cny_fix_basket,
      "overrides": {"interval": "1h", "atr_stop_mult": 50.0, "name_vol_target": 0.0, "slow_ma": 150},
      "risk_overrides": {"max_weight_per_name": 0.0625, "max_risk_per_trade": 0.05}},
+    {"id": "thick_hour_shock_fade_1h", "no": 24, "name": "热时段季节性冲击反转（短线 1h，弱观察）", "interval": "1h", "kind": "短线·事件",
+     "desc": "1 小时 K 线逐币：单根收益相对该币「同一周内小时」前 12 周平均绝对收益 ≥ 6 倍，且该时段是结构性热时段（同时段成交量中位数 ≥ 1/0.6 ≈ 1.67 倍全时段中位数，"
+             "实际集中在 13–16 UTC 美股开盘 / 美国数据时段）→ 下一根开盘反向开仓，持有 24 小时离场；同币持仓期内不重复触发。单币名义上限 12.5% 权益，50×ATR 灾难线。"
+             "OKX 官方 1h 永续 d8 train / test / 2026-03 后 +158 / +92 / +139 bps/笔（135 / 51 / 50 笔），未调参 new8 +166 / +246 / +150，Gate 2026-03 后 +174；"
+             "但非预注册先验（先验「冷时段反转」4/8 失败）、按触发小时聚类 t < 2、test 段 97% 盈利来自同一小时、post 逐月 4/6，只做纸面前向检验"
+             "（docs/thick_hour_shock_fade_event_1h.md）。",
+     "params": {"weeks": 12, "min_weeks": 8, "tau": 0.6, "k": 6.0, "hold": 24, "vol_window": 2016, "vol_min": 1500},
+     "signal": sig_thick_hour_shock_fade, "bars": 2300,
+     "overrides": {"interval": "1h", "atr_stop_mult": 50.0, "name_vol_target": 0.0, "slow_ma": 150},
+     "risk_overrides": {"max_weight_per_name": 0.125, "max_risk_per_trade": 0.05}},
     # #22 / #23：#13 / #14 同信号 + P&L 自适应仓位乘子（qtw/pnl_adapt.py；仅影子子账本，实盘强制关；研究否决，只做纸面前向对照）
     {"id": "capitulation_1h_pnl", "no": 22, "name": "#13 + 自身 P&L 自适应仓位（短线 1h，对照）", "interval": "1h", "kind": "短线·事件",
      "desc": "信号 / 持有 / 止损与 #13 完全相同；入场前按本子账本已平仓事件的未缩放篮子收益算乘子 mult = clip(1 + k(E_N − mu)/s, 0.25, 1.5)"
@@ -445,6 +504,13 @@ VERDICTS.setdefault("cny_fix_basket_1h", {"status": "观察", "reason": ("弱观
     "全网格 8/8 可用格 22 个 vs 平移 ±5/±20/±60 日安慰剂 2–11 个；随机日安慰剂分位 train 0.82 / test 0.89 / post 1.00。"
     "但 t 值都 < 2（0.8 / 0.7 / 1.7）、2022 年 −86 bps、post 逐月 3/7 正且靠 8/20、9/3 两笔，故只进影子子账本做真实纸面前向检验，不改默认。"
     "CSV：output/research_pboc_cny_fixing_shock_event_1h.csv、output/research_pboc_cny_fixing_shock_event_1h_supp.csv。")})
+
+
+VERDICTS.setdefault("thick_hour_shock_fade_1h", {"status": "观察", "reason": ("弱观察（短线，纸面前向检验）。"
+    "2026-11-28 研究（scratch/thinhour1h，预注册 32 格 sha b7468ecd…）：先验「冷时段冲击反转」thin_tau0.75_k4_fade_H12 4/8 失败、回退 thin_tau0.6_k6_fade_H24 6/8（test −29 bps）；"
+    "非先验 thick_tau0.6_k6_fade_H24 8/8：OKX d8 train / test / post +158 / +92 / +139 bps/笔，new8 +166 / +246 / +150，Gate post +174、窗口 +152，压力费 post +119 / +154；"
+    "k 4–7、tau 0.55–0.65、H 6–48 逐笔均值全为正；同时段随机安慰剂分位 97–100。但按触发小时聚类 t：OKX 1.69 / 0.63 / 1.69、Gate 2.30 / 2.18，"
+    "test 段 97% 盈利来自一个小时，post 逐月 4/6（门槛 6/9），不改默认，只进影子子账本。CSV：output/research_thick_hour_shock_fade_event_1h.csv。")})
 
 _PNL_V = ("弱观察（短线，纸面对照，P&L 自适应仓位已被研究否决）。2026-11-28 研究（scratch/pnladapt）：OKX / Gate 官方 1h 永续，真实 + 压力费，"
           "预注册 18 格 N×k×顺逆；顺势在 deep / test 段全部差于未缩放基线，post 事件太少无法检验，打乱乘子安慰剂分位 < 0.5。"
