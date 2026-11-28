@@ -212,6 +212,15 @@ DEFAULTS: dict[str, Any] = {
         # MAJ2_entry（三闸门 2/3 票）9/9，深未见两所更好、未调参 new8 两所更好、邻域 8–9/9、安慰剂 ≤ 6/9，但 2026-03 后逐月 4/5、5/4（< 6/9），
         # 且三个分量本身是在含 post 的样本里挑出来的 → 弱观察，只做纸面前向检验（8805 paper-gatevote）。环境变量 QTW_GATE_VOTE_K=2 强制开启。
         "gate_vote_k": 0,
+        # 2026-11-28：可选宏观闸门分方向投票（默认关）。开启后已启用的宏观闸门 lending / custody / cryptoeq / usd / mof / cp / backstop
+        # 不再各自「任一触发即拦」，改为同一方向拦的票数 ≥ k 才拦该方向新开仓（多 macro_vote_kl、空 macro_vote_ks；0 = 该方向不拦；
+        # 只拦新开 / 反手，不平已有仓）。研究 scratch/mgvote4h、output/research_macro_strong_watch_gate_vote_4h.csv、
+        # docs/macro_strong_watch_gate_vote_4h.md：27 格预注册先验 ALL6（不含 lending）kL2 kS2 9/9，深未见两所大幅更好、未调参 new8 两所更好、
+        # 压力费 9/9、时移安慰剂 0–1/9，但 2026-03 后逐月仅 3/2（< 6/9）且分量闸门本身在同样窗口里挑出 → 强观察，纸面 8806 前向检验。
+        # 环境变量 QTW_MACRO_VOTE="kl,ks"（如 "2,2"）强制开启。
+        "macro_vote_enabled": False,
+        "macro_vote_kl": 2,
+        "macro_vote_ks": 2,
         # 2026-11-10：可选浮盈加仓（默认关闭）。前一根收盘浮盈 ≥ pyramid_r × R 时加仓一次，规模 pyramid_frac × 原名义，止损不动。
         # 12 组邻域整段全优于基线，但前推后 6 段只高约 0.5 个百分点，未达到改默认的标准。0=关闭（仅回测生效）
         "pyramid_r": 0.0,
@@ -380,6 +389,10 @@ def load() -> dict:
         _gvk = str(os.environ.get("QTW_GATE_VOTE_K", "")).strip()
         if _gvk.isdigit() and 0 <= int(_gvk) <= 3:
             out["strategy"]["gate_vote_k"] = int(_gvk)  # 纸面前向检验实例（paper-gatevote）用环境变量强制三闸门 k 票制
+        _mv = str(os.environ.get("QTW_MACRO_VOTE", "")).strip().split(",")
+        if len(_mv) == 2 and all(x.strip().isdigit() and 0 <= int(x) <= 7 for x in _mv):
+            out["strategy"]["macro_vote_enabled"] = True  # 纸面前向检验实例（paper-macrovote）用环境变量强制宏观闸门分方向投票
+            out["strategy"]["macro_vote_kl"], out["strategy"]["macro_vote_ks"] = int(_mv[0]), int(_mv[1])
         out["strategy"]["fast_exit_tf"] = "off"  # 已存的旧值（5m / 10m / 1d）也不生效，见 validate() 注释
         for k in ("live_enabled", "okx_demo", "gate_testnet"):  # 旧存档里的字符串 "false" 不能被当成 True（实盘闸门 / 模拟盘开关）
             out["live"][k] = _as_bool(out["live"].get(k, DEFAULTS["live"][k]))
@@ -599,6 +612,11 @@ def validate(s: dict) -> dict:
     st["gate_vote_k"] = int(st.get("gate_vote_k", 0) or 0)
     if not 0 <= st["gate_vote_k"] <= 3:
         raise ValueError("市场结构闸门投票票数需为 0（关闭）或 1–3")
+    st["macro_vote_enabled"] = _as_bool(st.get("macro_vote_enabled", False))
+    for _k in ("macro_vote_kl", "macro_vote_ks"):
+        st[_k] = int(st.get(_k, 2) if st.get(_k) is not None else 2)
+        if not 0 <= st[_k] <= 7:
+            raise ValueError("宏观闸门投票票数需在 0（该方向不拦）–7 之间")
     st["staged_entry_f1"] = float(st.get("staged_entry_f1", 0) or 0)
     if st["staged_entry_f1"] and not 0.05 <= st["staged_entry_f1"] <= 0.95:
         raise ValueError("分批入场首笔比例需为 0（关闭）或 0.05–0.95")

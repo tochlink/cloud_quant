@@ -243,13 +243,22 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
     # LGB[j] = 第 j 根（信号 K 线）开盘时间上 z > q；第 i 根开盘入场用 LGB[i−1]（与 RGL 同口径），只拦新开多。
     # lending_rates = (ts_ms, rates) 可注入真实历史（研究 / 测试）；否则读 / 刷新官方缓存，取不到时全 False（失败开放）。
     LGB = np.zeros(len(idx), dtype=bool)
+    # 可选宏观闸门分方向投票（macro_vote_enabled，默认关）：开启时已启用的 lending / custody / cryptoeq / usd / mof / cp / backstop
+    # 不再各自并入 LGB / DBS，改为同方向拦的票数 ≥ k（多 macro_vote_kl、空 macro_vote_ks；0 = 该方向不拦）才拦新开仓（与引擎同口径）。
+    MV_ON = bool(st.get("macro_vote_enabled", False))
+    MV_KL, MV_KS = int(st.get("macro_vote_kl", 2) or 0), int(st.get("macro_vote_ks", 2) or 0)
+    MVV: dict = {}
     lg_info = {"enabled": bool(st.get("lending_gate_enabled", False))}
     if lg_info["enabled"]:
         from . import lending as LENDING
         _om = pd.DatetimeIndex(pd.to_datetime(idx, utc=True)).as_unit("ms").asi8
         _lt, _lr = (lending_rates if lending_rates is not None else (None, None))
-        LGB, _lz = LENDING.block_mask(st, _om, _lt, _lr)
-        lg_info.update(blocked_bars=int(LGB.sum()), nan_bars=int(np.isnan(_lz).sum()), bars=int(len(idx)))
+        _lgb, _lz = LENDING.block_mask(st, _om, _lt, _lr)
+        lg_info.update(blocked_bars=int(_lgb.sum()), nan_bars=int(np.isnan(_lz).sum()), bars=int(len(idx)))
+        if MV_ON:
+            MVV["lending"] = (np.asarray(_lgb, dtype=bool), np.zeros(len(idx), dtype=bool))
+        else:
+            LGB = _lgb
     # 可选 H.4.1 外国官方托管美债闸门（custody_gate_enabled，默认关）：与引擎同一函数 custody.block_mask，
     # 第 j 根（信号 K 线）开盘时间上已公布的最新一周 z < −k 时拦新开多；并入 LGB（同口径：第 i 根开盘入场用 LGB[i−1]）。
     # custody_data = (obs_ms, values) 可注入真实历史（研究 / 测试）；否则读 / 刷新官方缓存，取不到时不拦（失败开放）。
@@ -260,7 +269,10 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         _co, _cv = (custody_data if custody_data is not None else (None, None))
         CGB, _cz = CUSTODY.block_mask(st, _om, _co, _cv)
         cg_info.update(blocked_bars=int(CGB.sum()), nan_bars=int(np.isnan(_cz).sum()), bars=int(len(idx)))
-        LGB = LGB | CGB
+        if MV_ON:
+            MVV["custody"] = (np.asarray(CGB, dtype=bool), np.zeros(len(idx), dtype=bool))
+        else:
+            LGB = LGB | CGB
     # 可选加密股相对强弱闸门（cryptoeq_gate_enabled，默认关）：与引擎同一函数 cryptoeq.block_mask，第 j 根（信号 K 线）开盘时间上
     # 已知的最新交易日 chg = ln(MSTR/BTC) − n 个交易日前 ≤ 0 时拦新开多；并入 LGB（同口径：第 i 根开盘入场用 LGB[i−1]）。
     # BTC 取标的里的 BTCUSDT 现货（否则 btc_spot）的 20:00 UTC 收盘；cryptoeq_data = (交易日毫秒, 收盘) 可注入真实历史（研究 / 测试）。
@@ -272,7 +284,10 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         CEB, _cc = CRYPTOEQ.block_mask(st, _om, _bdf, cryptoeq_data)
         ce_info.update(blocked_bars=int(CEB.sum()), nan_bars=int(np.isnan(_cc).sum()), bars=int(len(idx)),
                        btc_source="symbols" if "BTCUSDT" in spot_d else ("btc_spot" if btc_spot is not None else "missing"))
-        LGB = LGB | CEB
+        if MV_ON:
+            MVV["cryptoeq"] = (np.asarray(CEB, dtype=bool), np.zeros(len(idx), dtype=bool))
+        else:
+            LGB = LGB | CEB
     # 可选美元广义指数做空闸门（usd_gate_enabled，默认关）：与引擎同一函数 usd_gate.block_mask，第 j 根（信号 K 线）开盘时间上
     # 已知（观测日 + lag 天）的最新 DTWEXBGS ≤ 最近 n 个观测均值时拦新开空；并入 DBS（同口径：第 i 根开盘入场用 DBS[i−1]，含反手）。
     # usd_data = (观测日毫秒, 值) 可注入真实历史（研究 / 测试）；否则读 / 刷新官方缓存，取不到时不拦（失败开放）。
@@ -283,7 +298,10 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         _uo, _uv = (usd_data if usd_data is not None else (None, None))
         UGB, _ud = USDG.block_mask(st, _om, _uo, _uv)
         ug_info.update(blocked_bars=int(UGB.sum()), nan_bars=int(np.isnan(_ud).sum()), bars=int(len(idx)))
-        DBS = np.asarray(DBS, dtype=bool) | UGB
+        if MV_ON:
+            MVV["usd"] = (np.zeros(len(idx), dtype=bool), np.asarray(UGB, dtype=bool))
+        else:
+            DBS = np.asarray(DBS, dtype=bool) | UGB
     # 可选日本财务省周度居民外债净买闸门（mof_gate_enabled，默认关）：与引擎同一函数 mof_gate.block_mask，第 j 根（信号 K 线）开盘时间上
     # 已知（周末 + 6 天）的最新一周 13 周和 > 其 26 周均值（flag=1）时拦新开空、否则拦新开多（contra_both）；并入 LGB / DBS（第 i 根用 [i−1]）。
     # mof_data = (周末毫秒, 净买值) 可注入真实历史（研究 / 测试）；否则读 / 刷新官方缓存，取不到时不拦（失败开放）。
@@ -294,8 +312,11 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         _mo, _mv = (mof_data if mof_data is not None else (None, None))
         MBL, MBS, _mf = MOFG.block_mask(st, _om, _mo, _mv)
         mg_info.update(blocked_long_bars=int(MBL.sum()), blocked_short_bars=int(MBS.sum()), nan_bars=int(np.isnan(_mf).sum()), bars=int(len(idx)))
-        LGB = np.asarray(LGB, dtype=bool) | MBL
-        DBS = np.asarray(DBS, dtype=bool) | MBS
+        if MV_ON:
+            MVV["mof"] = (np.asarray(MBL, dtype=bool), np.asarray(MBS, dtype=bool))
+        else:
+            LGB = np.asarray(LGB, dtype=bool) | MBL
+            DBS = np.asarray(DBS, dtype=bool) | MBS
     # 可选美联储 H.15 商业票据融资利差闸门（cp_gate_enabled，默认关）：与引擎同一函数 cp_gate.block_mask；已知（下一个工作日 + 1 天）的最新
     # 利差 5 观测均值 > 其 60 观测均线时拦新开多；并入 LGB（第 i 根开盘入场用 LGB[i−1]）。cp_data = (观测日毫秒, 利差 pp) 可注入真实历史。
     cp_info = {"enabled": bool(st.get("cp_gate_enabled", False))}
@@ -305,7 +326,10 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         _co, _cv = (cp_data if cp_data is not None else (None, None))
         CPB, _cd = CPG.block_mask(st, _om, _co, _cv)
         cp_info.update(blocked_bars=int(CPB.sum()), nan_bars=int(np.isnan(_cd).sum()), bars=int(len(idx)))
-        LGB = np.asarray(LGB, dtype=bool) | CPB
+        if MV_ON:
+            MVV["cp"] = (np.asarray(CPB, dtype=bool), np.zeros(len(idx), dtype=bool))
+        else:
+            LGB = np.asarray(LGB, dtype=bool) | CPB
     # 可选美联储一级信贷闸门（backstop_gate_enabled，默认关）：与引擎同一函数 backstop_gate.block_mask；已知（周三 + 3 天）的最新一周
     # 一级信贷 > 其 13 周均线（flag=1）时拦新开多、否则拦新开空（both）；并入 LGB / DBS。backstop_data = (周三毫秒, 余额) 可注入真实历史。
     bg_info = {"enabled": bool(st.get("backstop_gate_enabled", False))}
@@ -315,8 +339,20 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         _bo, _bv = (backstop_data if backstop_data is not None else (None, None))
         BBL, BBS, _bf = BSG.block_mask(st, _om, _bo, _bv)
         bg_info.update(blocked_long_bars=int(BBL.sum()), blocked_short_bars=int(BBS.sum()), nan_bars=int(np.isnan(_bf).sum()), bars=int(len(idx)))
-        LGB = np.asarray(LGB, dtype=bool) | BBL
-        DBS = np.asarray(DBS, dtype=bool) | BBS
+        if MV_ON:
+            MVV["backstop"] = (np.asarray(BBL, dtype=bool), np.asarray(BBS, dtype=bool))
+        else:
+            LGB = np.asarray(LGB, dtype=bool) | BBL
+            DBS = np.asarray(DBS, dtype=bool) | BBS
+    mv_info = {"enabled": MV_ON, "kl": MV_KL, "ks": MV_KS, "gates": sorted(MVV)}
+    if MV_ON and MVV:
+        _vl = np.sum([v[0] for v in MVV.values()], axis=0)
+        _vs = np.sum([v[1] for v in MVV.values()], axis=0)
+        _mvl = (_vl >= MV_KL) if MV_KL > 0 else np.zeros(len(idx), dtype=bool)
+        _mvs = (_vs >= MV_KS) if MV_KS > 0 else np.zeros(len(idx), dtype=bool)
+        LGB = np.asarray(LGB, dtype=bool) | _mvl
+        DBS = np.asarray(DBS, dtype=bool) | _mvs
+        mv_info.update(blocked_long_bars=int(_mvl.sum()), blocked_short_bars=int(_mvs.sum()))
     # 可选 Gate BTC 杠杆代币多空比闸门（levtok_gate_enabled，默认关）：与引擎同一函数 levtok_gate.block_mask；已知（日 + 28h）的最新一日
     # ln(7 日 BTC3L/BTC3S 成交额) > 其 90 日均线（flag=1）时拦新开空、否则拦新开多（contra_both）；并入 LGB / DBS。
     # levtok_data = (UTC 日毫秒, BTC3L 成交额, BTC3S 成交额) 可注入真实历史。
@@ -892,6 +928,7 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         "voldom_gate": vd_info,
         "volfb_gate": fb_info,
         "gate_vote": gv_info,
+        "macro_vote": mv_info,
         "btc_regime_symbol": rg_sym,
         "spot_signal_long_bars": int(sum((PX["spot"]["signal"][s][warm:] == 1).sum() for s in syms)),
         "perp_signal_short_bars": int(sum((PX["perp"]["signal"][s][warm:] == -1).sum() for s in syms)),
