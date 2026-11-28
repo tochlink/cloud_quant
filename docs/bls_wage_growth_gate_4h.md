@@ -1,4 +1,4 @@
-# 长线新族：BLS 官方平均时薪工资增速（实时 vintage）→ 4h 默认书 #1 入场闸门（2026-11-28 ~03:55 PST，研究，不改默认；否决）
+# 长线新族：BLS 官方平均时薪工资增速（实时 vintage）→ 4h 默认书 #1 入场闸门（2026-11-28 ~03:35 PST，研究，不改默认；否决）
 
 ## 查重
 - `rg wage / 工资 / 时薪 / hourly earnings / CES0500000003 / AHETPI / FRBATLWGT / ECI`（docs/STRATEGY_FORMULAS.md、docs/*.md、output/research_*.csv）：0 条。
@@ -10,7 +10,7 @@
 - 最新（2026-11-06 发布，10 月）：全体时薪 38.00 美元，同比 3.07%，3 月年化 3.81%；生产岗 32.75，同比 3.26%。
 - 官方月度表：`output/bls_ahe_wage_official_monthly.csv`（不入库）。
 
-## 公式（PnL 前锁定 `scratch/wage4h/PRE_REGISTER.json`，sha256 fe3a0ea7…38e5，40 格）
+## 公式（PnL 前锁定 `scratch/wage4h/PRE_REGISTER.json`，sha256 fe3a0ea7…38e5，40 格；文件内 locked_at 字段误写为 03:45，实际锁定约 03:30 PST，早于任何回测）
 - `yoy = 100·(ln X_t − ln X_{t−12})`，`ann3 = 400·(ln X_t − ln X_{t−3})`。flag = 1 表示「降温」（鸽派、利好）：
   - `yoytrend_n6 / n12`：yoy ≤ 最近 n 个 yoy 均值；`yoychg_n3`：yoy − 3 个月前 yoy ≤ 0；`ann3_vs_yoy`：ann3 ≤ yoy；`yoy_le4`：yoy ≤ 4%。
 - 侧：long_off（升温拦新多）/ cap_short_off（降温拦新空）/ both / contra_both（反向假设）。只拦新开仓，已有同向仓保留；出场 / 止损不变。
