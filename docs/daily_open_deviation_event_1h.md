@@ -1,0 +1,8 @@
+# daily_open_deviation_event_1h — REJECTED (2026-11-28)
+
+- Idea: BTC / 8-perp-basket deviation from the UTC daily open (z = ln(c/D0) / (std of prior 720 1h returns * sqrt(h)), h = 6..20 bars elapsed); first cross per UTC day and direction at |z|>=k; contra (fade toward daily open) or follow; hold H hours; entry next bar open; taker 5.1 bps/side (stress 15.1) + official funding.
+- 48 cells locked before PnL: scratch/dailyopen1h/PRE_REGISTER.json sha256 917d6f58fa7f5b6a00550d81bf483132eeab292438a70148cb947bb6072a7419 (btc/basket x k 1.0/1.5/2.0/2.5 x contra/follow x H 6/12/24). Prior btc_k1.5_contra_H12, fallback basket_k1.5_contra_H24.
+- Data: OKX official 1h perp 2022-01-29->2026-11-27 (d8 + untuned new8), Gate official 1h d8 2025-09-24->now, official funding. Splits: train/deep unseen <2024-10-21, test to 2026-03-05, post after.
+- Result: 0 of 48 usable (best 6/8 positive slices: basket_k2.0_follow with n_post only 6, t 0.8-1.2). Prior 4/8 (OKX test -46.8 bps, post +17.5, t 0.3); fallback 5/8 (test -131.5 bps, post +10.2, t 0.1). Contra sign flips between train/test/post; follow wins only on n<=9 post events. Edge per trade far below the 10 bps round-trip taker cost + noise.
+- Verdict: REJECTED. No code / paper / default change. CSV output/research_daily_open_deviation_event_1h.csv (not pushed).
+- Never retest: changing k, H, window h, z scaling, or side; BTC vs basket vs single coin; other daily anchors (UTC 08/12/16 open, Asia/US session open, prior-day close/high/low) of the same open-deviation mechanism; maker-limit variants of it (sibling weekly_open_deviation_event_1h already rejected).
