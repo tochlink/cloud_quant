@@ -1,4 +1,4 @@
-# 长线新族：单币对留一篮子 4h 收益 R²（系统性联动占比，官方 OKX / Gate 永续）→ 默认 #1 4h 对称入场闸门（2026-11-28 ~10:30–10:50 PST，研究；否决，仅文档，不改默认）
+# 长线新族：单币对留一篮子 4h 收益 R²（系统性联动占比，官方 OKX / Gate 永续）→ 默认 #1 4h 对称入场闸门（2026-11-28 ~10:19–10:30 PST，研究；否决，仅文档，不改默认）
 
 ## 查重
 检索 `docs/STRATEGY_FORMULAS.md`、全部 `docs/*.md`、`output/research_*.csv` 文件名与 `output/paper_candidates_log.csv`：`R² / r-squared / 决定系数 / systematic share / 系统性占比 / co-movement / 联动 / beta R2 / downside beta / tail dependence` 作为单币入场闸门 0 个真正命中。相关但不同（已测）：pairwise_corr_spike（篮子平均两两相关突升）、absorption_ratio PCA（篮子特征值集中度）、corr_sizing / corr_cluster_budget（按相关簇缩仓）、correlated_twin_entry_deferral（相关对第二笔延后）、idiosyncratic_residual_momentum（残差动量 sleeve）、asymmetric_btc_beta_sizing（对 BTC 的 beta 水平缩仓）、cs_dispersion_herding 1h 冲击、金融湍流（马氏距离）。本族是逐币「自身收益有多少由篮子解释」相对自身历史的分位，只管该币自己的新开仓。
@@ -9,7 +9,7 @@
 - `sys`（需要系统性）：p ≤ q 时拦该币多空两侧新开仓（脱钩 = 特质/消息驱动，趋势不可靠）；`idio`（避免羊群）：p ≥ 1−q 时拦两侧新开仓（与篮子高度同涨同跌 = 冗余相关敞口）。只拦新开 / 反手，已有持仓、止损、离场、仓位不变。
 
 ## 预注册
-`scratch/r2couple4h/PRE_REGISTER.json` sha256 `a448d0b3c42888c75010a029ea4072853b72d057f461f0d19a836695827b70fd`（2026-11-28 10:35 PST，看 PnL 前）。24 格：N {60,120,240,480} × q {0.1,0.2,0.3} × {sys, idio}。先验 `r2_coin_N120_q0.2_sys`，回退 `r2_coin_N240_q0.2_idio`。
+`scratch/r2couple4h/PRE_REGISTER.json` sha256 `a448d0b3c42888c75010a029ea4072853b72d057f461f0d19a836695827b70fd`（文件写入 2026-11-28 10:21:29 PST，看 PnL 前；JSON 内 locked_at 字段手填为 10:35 PST，属笔误，以文件 mtime 与 run.log 先后为准）。24 格：N {60,120,240,480} × q {0.1,0.2,0.3} × {sys, idio}。先验 `r2_coin_N120_q0.2_sys`，回退 `r2_coin_N240_q0.2_idio`。
 
 ## 数据与口径
 与 Mann-Kendall / 波动聚集闸门同一 harness：官方 OKX / Gate USDT 永续 + 现货 4h（scratch/cnmargin4h/deep）+ 官方资金费；同一脚本基线（默认 #1）。费用真实（永续 taker 5.1 / maker 2、现货 10 bps）+ 压力（永续 15.1 / 现货 20）。切分：深未见 < 2024-10-21（OKX d8 自 2023-02-01、Gate d8 自 2022-07-01、OKX d7_noBNB 自 2022-04-01）；调参 2024-10-21→2026-03-05；post 2026-03-05→2026-11-28。9 段 = 3 本 × 3 段 Sharpe。
