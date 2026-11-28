@@ -1,4 +1,4 @@
-# 短线新族：1h 双顶 / 双底（M 头 / W 底）颈线突破反转事件（2026-11-28 ~11:55 PST，研究，不改默认；否决）
+# 短线新族：1h 双顶 / 双底（M 头 / W 底）颈线突破反转事件（2026-11-28 ~11:48 PST，研究，不改默认；否决）
 
 ## 查重
 docs/STRATEGY_FORMULAS.md、docs/*.md（232 个）、output/research_*.csv（1,472 个）、scratch/*/PRE_REGISTER.json、bot 存储笔记：`double top|double bottom|双顶|双底|M头|W底|head and shoulders|头肩|triangle|三角|wedge|measured move` 0 命中。最近的已测价格结构族：turtle soup（创 N 根新高 / 新低后失败回收）、篮子旗形破位（延续形态）、斐波回撤 / FVG / 枢轴（价位回踩）、日线反转 K 线、K 线形态闸门（吞没 / 长影线 / 内包线）、1h squeeze 突破、前日 / 周 / 月高低点突破。双顶 / 双底要求两个**等高（±tol·ATR）**的确认摆动极值、二次测试不创新高，再以颈线（两极值间的最低 / 最高点）收盘突破触发，测距目标 = 形态高度，止损在形态极值——事件定义、出场结构都不同，不是重复。
