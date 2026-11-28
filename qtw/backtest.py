@@ -320,6 +320,10 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
     # 可选 Gate BTC 杠杆代币多空比闸门（levtok_gate_enabled，默认关）：与引擎同一函数 levtok_gate.block_mask；已知（日 + 28h）的最新一日
     # ln(7 日 BTC3L/BTC3S 成交额) > 其 90 日均线（flag=1）时拦新开空、否则拦新开多（contra_both）；并入 LGB / DBS。
     # levtok_data = (UTC 日毫秒, BTC3L 成交额, BTC3S 成交额) 可注入真实历史。
+    # 可选三闸门投票（gate_vote_k，0 = 关闭）：k ≥ 1 时 levtok / voldom / volfb 不再各自并入 LGB / DBS / FBL，改为同方向 ≥ k 票才拦（与引擎同口径）
+    GV_K = int(st.get("gate_vote_k", 0) or 0)
+    GV: dict = {}
+    GVF: dict = {}
     lt_info = {"enabled": bool(st.get("levtok_gate_enabled", False))}
     if lt_info["enabled"]:
         from . import levtok_gate as LTG
@@ -327,8 +331,11 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         _lk, _ll, _ls = (levtok_data if levtok_data is not None else (None, None, None))
         TBL, TBS, _tf = LTG.block_mask(st, _om, _lk, _ll, _ls)
         lt_info.update(blocked_long_bars=int(TBL.sum()), blocked_short_bars=int(TBS.sum()), nan_bars=int(np.isnan(_tf).sum()), bars=int(len(idx)))
-        LGB = np.asarray(LGB, dtype=bool) | TBL
-        DBS = np.asarray(DBS, dtype=bool) | TBS
+        if GV_K:
+            GV["levtok"] = (np.asarray(TBL, dtype=bool), np.asarray(TBS, dtype=bool))
+        else:
+            LGB = np.asarray(LGB, dtype=bool) | TBL
+            DBS = np.asarray(DBS, dtype=bool) | TBS
     # 可选主流币成交额主导度闸门（voldom_gate_enabled，默认关）：与引擎同一函数 voldom_gate.block_mask；7 币池官方永续 4h 成交额中
     # BTC+ETH 的 n 根占比在前 window 根里的分位 p ≤ 1−q 拦新开多、p ≥ q 拦新开空（contra_both）；第 j 根用含第 j 根在内的成交量
     # （收盘时已知，与信号同一时刻），并入 LGB / DBS（第 i 根开盘入场用 [i−1]）。7 币不全时失败开放（不拦）。
@@ -338,8 +345,11 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         _om = pd.DatetimeIndex(pd.to_datetime(idx, utc=True)).as_unit("ms").asi8
         VBL, VBS, _vp = VDG.block_mask(st, venue_, _om, data.get("perp") or {})
         vd_info.update(blocked_long_bars=int(VBL.sum()), blocked_short_bars=int(VBS.sum()), nan_bars=int(np.isnan(_vp).sum()), bars=int(len(idx)))
-        LGB = np.asarray(LGB, dtype=bool) | VBL
-        DBS = np.asarray(DBS, dtype=bool) | VBS
+        if GV_K:
+            GV["voldom"] = (np.asarray(VBL, dtype=bool), np.asarray(VBS, dtype=bool))
+        else:
+            LGB = np.asarray(LGB, dtype=bool) | VBL
+            DBS = np.asarray(DBS, dtype=bool) | VBS
     # 可选波动反馈（杠杆效应）方向闸门（volfb_gate_enabled，默认关）：与引擎同一函数 volfb_gate.block_mask，逐币用本币官方永续 4h 收盘；
     # 第 j 根（信号 K 线）分位 p ≤ q 拦该币新开多、p ≥ 1−q 拦该币新开空（第 i 根开盘入场用 [i−1]）。历史不足时失败开放（不拦）。
     fb_info = {"enabled": bool(st.get("volfb_gate_enabled", False))}
@@ -352,6 +362,17 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
             FBL[_s], FBS[_s], _fp = FBG.block_mask(st, _om, (data.get("perp") or {}).get(_s))
         fb_info.update(blocked_long_bars=int(sum(int(v.sum()) for v in FBL.values())),
                        blocked_short_bars=int(sum(int(v.sum()) for v in FBS.values())), bars=int(len(idx)), symbols=len(FBL))
+        if GV_K:
+            GVF = {_s: (np.asarray(FBL[_s], dtype=bool), np.asarray(FBS[_s], dtype=bool)) for _s in FBL}
+            FBL, FBS = {}, {}
+    gv_info = {"k": GV_K, "gates": sorted(list(GV) + (["volfb"] if GVF else []))}
+
+    def _gv_block(sym: str, sg: int, j: int) -> bool:
+        k_ = 0 if sg > 0 else 1
+        n_ = sum(int(bool(v[k_][j])) for v in GV.values())
+        if sym in GVF:
+            n_ += int(bool(GVF[sym][k_][j]))
+        return n_ >= GV_K
     MK = {"long": "perp" if t_mode == "perp_both" else "spot", "short": "perp"}
     # 可选动态多空风险平价 up（ls_parity_cap，0 = 关闭）：按上一根已收盘合成信号把较小一侧信号书的单币风险 / 权重乘数放大到与较大一侧相同（≤ cap 倍）
     lsp_c = float(st.get("ls_parity_cap", 0) or 0)
@@ -552,6 +573,8 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
             if sg < 0 and DBS[i - 1]:
                 continue
             if FBL and (sg > 0 and FBL[s][i - 1] or sg < 0 and FBS[s][i - 1]):
+                continue
+            if GV_K and _gv_block(s, sg, i - 1):
                 continue
             if not trend_ok(sg, P(sd, "close", s)[i - 1], P(sd, "trend_ma", s)[i - 1], st.get("trend_ma", 0)):
                 continue
@@ -868,6 +891,7 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         "levtok_gate": lt_info,
         "voldom_gate": vd_info,
         "volfb_gate": fb_info,
+        "gate_vote": gv_info,
         "btc_regime_symbol": rg_sym,
         "spot_signal_long_bars": int(sum((PX["spot"]["signal"][s][warm:] == 1).sum() for s in syms)),
         "perp_signal_short_bars": int(sum((PX["perp"]["signal"][s][warm:] == -1).sum() for s in syms)),

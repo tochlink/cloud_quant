@@ -788,6 +788,7 @@ def compute_signals(cfg: dict, with_quotes: bool = True) -> dict:
     bgs = _backstop_gate_state(cfg, frames)
     ltg = _levtok_gate_state(cfg, frames)
     vdg = _voldom_gate_state(cfg, frames, venue)
+    gv_k = int(st.get("gate_vote_k", 0) or 0)
     eq = bk.equity()
     step = pd.Timedelta(milliseconds=INTERVAL_MS[st["interval"]])
     rows = []
@@ -952,14 +953,14 @@ def compute_signals(cfg: dict, with_quotes: bool = True) -> dict:
             lbl, lbs, lf = LTG.block_mask(st, [int(pd.Timestamp(last["open_time"]).value // 1_000_000)], ltg.get("_ks"), ltg.get("_lv"), ltg.get("_sv"))
             row["levtok_flag"] = int(lf[0]) if lf[0] == lf[0] else None
             row["levtok_block_long"], row["levtok_block_short"] = bool(lbl[0]), bool(lbs[0])
-            if (sig > 0 and bool(lbl[0])) or (sig < 0 and bool(lbs[0])):
+            if not gv_k and ((sig > 0 and bool(lbl[0])) or (sig < 0 and bool(lbs[0]))):
                 row["levtok_ok"] = False
         if vdg["enabled"]:
             # 可选主流币成交额主导度闸门（与回测同一函数 voldom_gate.block_mask）：BTC+ETH 成交额占比分位 ≤ 1−q 拦新开多、≥ q 拦新开空
             vbl, vbs, vp = VDG.block_mask(st, venue, [int(pd.Timestamp(last["open_time"]).value // 1_000_000)], frames.get("perp") or {})
             row["voldom_pct"] = round(float(vp[0]), 4) if vp[0] == vp[0] else None
             row["voldom_block_long"], row["voldom_block_short"] = bool(vbl[0]), bool(vbs[0])
-            if (sig > 0 and bool(vbl[0])) or (sig < 0 and bool(vbs[0])):
+            if not gv_k and ((sig > 0 and bool(vbl[0])) or (sig < 0 and bool(vbs[0]))):
                 row["voldom_ok"] = False
         if bool(st.get("volfb_gate_enabled", False)):
             # 可选波动反馈（杠杆效应）方向闸门（与回测同一函数 volfb_gate.block_mask）：本币 rho 分位 ≤ q 拦新开多、≥ 1−q 拦新开空
@@ -972,8 +973,16 @@ def compute_signals(cfg: dict, with_quotes: bool = True) -> dict:
             row["volfb_block_long"], row["volfb_block_short"] = bool(fbs.get("block_long")), bool(fbs.get("block_short"))
             if fbs.get("fail_open"):
                 row["volfb_fail_open"] = fbs["fail_open"]
-            if (sig > 0 and row["volfb_block_long"]) or (sig < 0 and row["volfb_block_short"]):
+            if not gv_k and ((sig > 0 and row["volfb_block_long"]) or (sig < 0 and row["volfb_block_short"])):
                 row["volfb_ok"] = False
+        if gv_k and sig != 0:
+            # 可选三闸门投票（与回测同口径）：已开启的 levtok / voldom / volfb 同方向拦的票数 ≥ k 才拦新开仓
+            _side = "long" if sig > 0 else "short"
+            _votes = [g for g in ("levtok", "voldom", "volfb") if row.get(f"{g}_block_{_side}")]
+            row["gatevote_votes"] = len(_votes)
+            row["gatevote_by"] = ",".join(_votes)
+            if len(_votes) >= gv_k:
+                row["gatevote_ok"] = False
         if rg["n"]:
             row["btc_regime_block_long"] = bool(rg["blocked"])
             if sig > 0 and rg["blocked"]:
@@ -1050,6 +1059,12 @@ def compute_signals(cfg: dict, with_quotes: bool = True) -> dict:
                      + ("（银行融资压力上升 = risk-off），暂不新开多单" if sig > 0 else "（融资压力回落 = risk-on），暂不新开空单")
                      + "（状态翻转后恢复；已有持仓不受影响）")
             exit_, state = "—", "backstop_wait"
+            row["stop_source"] = "suggested"
+            row["stop_side"] = side
+        elif row.get("gatevote_ok") is False:
+            entry = (f"市场结构闸门投票：{row.get('gatevote_by')} 共 {row.get('gatevote_votes')} 票 ≥ {gv_k}，"
+                     + ("暂不新开多单" if sig > 0 else "暂不新开空单") + "（票数回落后恢复；已有持仓不受影响）")
+            exit_, state = "—", "gatevote_wait"
             row["stop_source"] = "suggested"
             row["stop_side"] = side
         elif row.get("voldom_ok") is False:
@@ -1384,7 +1399,7 @@ def run_cycle(cfg: dict | None = None, note: str = "") -> dict:
         want = {}
         for s in cfg["symbols"]:
             r = rows.get(s)
-            if not r or s in bk.positions or s in bk.halts or r["signal"] == 0 or block_active(bk, s, r, bool(st.get("_fast_exit_research"))) or r.get("trend_ok") is False or r.get("regime_ok") is False or r.get("chop_ok") is False or r.get("elder_ok") is False or r.get("bias_ok") is False or r.get("lending_ok") is False or r.get("custody_ok") is False or r.get("cryptoeq_ok") is False or r.get("usd_ok") is False or r.get("cp_ok") is False or r.get("mof_ok") is False or r.get("backstop_ok") is False or r.get("levtok_ok") is False or r.get("voldom_ok") is False or r.get("volfb_ok") is False or r.get("state") == "short_paused":
+            if not r or s in bk.positions or s in bk.halts or r["signal"] == 0 or block_active(bk, s, r, bool(st.get("_fast_exit_research"))) or r.get("trend_ok") is False or r.get("regime_ok") is False or r.get("chop_ok") is False or r.get("elder_ok") is False or r.get("bias_ok") is False or r.get("lending_ok") is False or r.get("custody_ok") is False or r.get("cryptoeq_ok") is False or r.get("usd_ok") is False or r.get("cp_ok") is False or r.get("mof_ok") is False or r.get("backstop_ok") is False or r.get("levtok_ok") is False or r.get("voldom_ok") is False or r.get("volfb_ok") is False or r.get("gatevote_ok") is False or r.get("state") == "short_paused":
                 continue
             if r["side"] == "long" and not rk["allow_spot_long"] or r["side"] == "short" and not rk["allow_perp_short"]:
                 continue

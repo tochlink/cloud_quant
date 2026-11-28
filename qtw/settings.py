@@ -206,6 +206,12 @@ DEFAULTS: dict[str, Any] = {
         "volfb_gate_w": 90,
         "volfb_gate_q": 0.2,
         "volfb_gate_window": 540,
+        # 2026-11-28：可选市场结构闸门投票（默认 0 = 关闭，各闸门照旧任一触发即拦）。k ≥ 1 时 levtok / voldom / volfb 三个闸门里
+        # 已开启的那些改为投票：同一方向至少 k 个闸门同时拦才拦该方向新开仓（只拦新开 / 反手，不平已有仓）；k 大于已开启闸门数时永不拦。
+        # 研究（scratch/wwstack4h/run.py、output/research_weak_watch_gate_stack_4h.csv、docs/weak_watch_gate_stack_4h.md）：16 格预注册先验
+        # MAJ2_entry（三闸门 2/3 票）9/9，深未见两所更好、未调参 new8 两所更好、邻域 8–9/9、安慰剂 ≤ 6/9，但 2026-03 后逐月 4/5、5/4（< 6/9），
+        # 且三个分量本身是在含 post 的样本里挑出来的 → 弱观察，只做纸面前向检验（8805 paper-gatevote）。环境变量 QTW_GATE_VOTE_K=2 强制开启。
+        "gate_vote_k": 0,
         # 2026-11-10：可选浮盈加仓（默认关闭）。前一根收盘浮盈 ≥ pyramid_r × R 时加仓一次，规模 pyramid_frac × 原名义，止损不动。
         # 12 组邻域整段全优于基线，但前推后 6 段只高约 0.5 个百分点，未达到改默认的标准。0=关闭（仅回测生效）
         "pyramid_r": 0.0,
@@ -371,6 +377,9 @@ def load() -> dict:
             out["strategy"]["voldom_gate_enabled"] = True  # 纸面前向检验实例（paper-voldom）用环境变量强制开启主流币成交额主导度闸门
         if str(os.environ.get("QTW_VOLFB_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["volfb_gate_enabled"] = True  # 纸面前向检验实例（paper-volfb）用环境变量强制开启波动反馈方向闸门
+        _gvk = str(os.environ.get("QTW_GATE_VOTE_K", "")).strip()
+        if _gvk.isdigit() and 0 <= int(_gvk) <= 3:
+            out["strategy"]["gate_vote_k"] = int(_gvk)  # 纸面前向检验实例（paper-gatevote）用环境变量强制三闸门 k 票制
         out["strategy"]["fast_exit_tf"] = "off"  # 已存的旧值（5m / 10m / 1d）也不生效，见 validate() 注释
         for k in ("live_enabled", "okx_demo", "gate_testnet"):  # 旧存档里的字符串 "false" 不能被当成 True（实盘闸门 / 模拟盘开关）
             out["live"][k] = _as_bool(out["live"].get(k, DEFAULTS["live"][k]))
@@ -587,6 +596,9 @@ def validate(s: dict) -> dict:
     st["volfb_gate_window"] = int(st.get("volfb_gate_window", 540) or 540)
     if not 180 <= st["volfb_gate_window"] <= 3000:
         raise ValueError("波动反馈闸门分位窗口需在 180–3000 根之间")
+    st["gate_vote_k"] = int(st.get("gate_vote_k", 0) or 0)
+    if not 0 <= st["gate_vote_k"] <= 3:
+        raise ValueError("市场结构闸门投票票数需为 0（关闭）或 1–3")
     st["staged_entry_f1"] = float(st.get("staged_entry_f1", 0) or 0)
     if st["staged_entry_f1"] and not 0.05 <= st["staged_entry_f1"] <= 0.95:
         raise ValueError("分批入场首笔比例需为 0（关闭）或 0.05–0.95")
