@@ -329,6 +329,17 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         lt_info.update(blocked_long_bars=int(TBL.sum()), blocked_short_bars=int(TBS.sum()), nan_bars=int(np.isnan(_tf).sum()), bars=int(len(idx)))
         LGB = np.asarray(LGB, dtype=bool) | TBL
         DBS = np.asarray(DBS, dtype=bool) | TBS
+    # 可选主流币成交额主导度闸门（voldom_gate_enabled，默认关）：与引擎同一函数 voldom_gate.block_mask；7 币池官方永续 4h 成交额中
+    # BTC+ETH 的 n 根占比在前 window 根里的分位 p ≤ 1−q 拦新开多、p ≥ q 拦新开空（contra_both）；第 j 根用含第 j 根在内的成交量
+    # （收盘时已知，与信号同一时刻），并入 LGB / DBS（第 i 根开盘入场用 [i−1]）。7 币不全时失败开放（不拦）。
+    vd_info = {"enabled": bool(st.get("voldom_gate_enabled", False))}
+    if vd_info["enabled"]:
+        from . import voldom_gate as VDG
+        _om = pd.DatetimeIndex(pd.to_datetime(idx, utc=True)).as_unit("ms").asi8
+        VBL, VBS, _vp = VDG.block_mask(st, venue_, _om, data.get("perp") or {})
+        vd_info.update(blocked_long_bars=int(VBL.sum()), blocked_short_bars=int(VBS.sum()), nan_bars=int(np.isnan(_vp).sum()), bars=int(len(idx)))
+        LGB = np.asarray(LGB, dtype=bool) | VBL
+        DBS = np.asarray(DBS, dtype=bool) | VBS
     MK = {"long": "perp" if t_mode == "perp_both" else "spot", "short": "perp"}
     # 可选动态多空风险平价 up（ls_parity_cap，0 = 关闭）：按上一根已收盘合成信号把较小一侧信号书的单币风险 / 权重乘数放大到与较大一侧相同（≤ cap 倍）
     lsp_c = float(st.get("ls_parity_cap", 0) or 0)
@@ -839,6 +850,7 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         "mof_gate": mg_info,
         "backstop_gate": bg_info,
         "levtok_gate": lt_info,
+        "voldom_gate": vd_info,
         "btc_regime_symbol": rg_sym,
         "spot_signal_long_bars": int(sum((PX["spot"]["signal"][s][warm:] == 1).sum() for s in syms)),
         "perp_signal_short_bars": int(sum((PX["perp"]["signal"][s][warm:] == -1).sum() for s in syms)),

@@ -183,6 +183,18 @@ DEFAULTS: dict[str, Any] = {
         "levtok_gate_sum_n": 7,
         "levtok_gate_trend_n": 90,
         "levtok_gate_stale_days": 3.0,
+        # 2026-11-28：可选主流币成交额主导度闸门（默认关闭；回测与模拟盘 / 实盘同一函数 qtw/voldom_gate.block_mask）。
+        # 7 币池（默认 8 币去 BNB）官方永续 4h 成交额中 BTC+ETH 的 180 根（30 天）占比，在前 1080 根（180 天）里的分位 p：
+        # p ≤ 0.2（山寨投机过热）不新开多，p ≥ 0.8（资金挤回主流币 = 去杠杆）不新开空（contra_both）。研究（scratch/btcvoldom4h/run.py、
+        # output/research_btc_volume_dominance_gate_4h.csv、docs/btc_volume_dominance_gate_4h.md）：先验 btcsh_n42_both_q0.8 2/9、回退 2/9 否决；
+        # 同一预注册 48 格里的镜像格 majsh_n180_contra_both_q0.8 7/9，2026-03 后 OKX d8 +81.7% vs +72.4%、Gate +90.5% vs +72.8%，
+        # 13 个安慰剂 post 全更差、n90–360 邻域稳定、未调参 new8 pre 两所更好，但 OKX / Gate d8 深未见更差、逐月 4/4、6/3 → 弱观察，
+        # 只做纸面前向检验（8803 paper-voldom）。环境变量 QTW_VOLDOM_GATE=1 强制开启。
+        "voldom_gate_enabled": False,
+        "voldom_gate_series": "majsh",
+        "voldom_gate_n": 180,
+        "voldom_gate_q": 0.8,
+        "voldom_gate_window": 1080,
         # 2026-11-10：可选浮盈加仓（默认关闭）。前一根收盘浮盈 ≥ pyramid_r × R 时加仓一次，规模 pyramid_frac × 原名义，止损不动。
         # 12 组邻域整段全优于基线，但前推后 6 段只高约 0.5 个百分点，未达到改默认的标准。0=关闭（仅回测生效）
         "pyramid_r": 0.0,
@@ -344,6 +356,8 @@ def load() -> dict:
             out["strategy"]["backstop_gate_enabled"] = True  # 纸面前向检验实例（paper-backstop）用环境变量强制开启一级信贷闸门
         if str(os.environ.get("QTW_LEVTOK_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["levtok_gate_enabled"] = True  # 纸面前向检验实例（paper-levtok）用环境变量强制开启杠杆代币多空比闸门
+        if str(os.environ.get("QTW_VOLDOM_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
+            out["strategy"]["voldom_gate_enabled"] = True  # 纸面前向检验实例（paper-voldom）用环境变量强制开启主流币成交额主导度闸门
         out["strategy"]["fast_exit_tf"] = "off"  # 已存的旧值（5m / 10m / 1d）也不生效，见 validate() 注释
         for k in ("live_enabled", "okx_demo", "gate_testnet"):  # 旧存档里的字符串 "false" 不能被当成 True（实盘闸门 / 模拟盘开关）
             out["live"][k] = _as_bool(out["live"].get(k, DEFAULTS["live"][k]))
@@ -537,6 +551,19 @@ def validate(s: dict) -> dict:
     st["levtok_gate_stale_days"] = float(st.get("levtok_gate_stale_days", 3.0) or 3.0)
     if not 2 <= st["levtok_gate_stale_days"] <= 14:
         raise ValueError("杠杆代币数据过期阈值需在 2–14 天之间")
+    st["voldom_gate_enabled"] = _as_bool(st.get("voldom_gate_enabled", False))
+    st["voldom_gate_series"] = str(st.get("voldom_gate_series") or "majsh").lower()
+    if st["voldom_gate_series"] not in ("majsh", "btcsh"):
+        raise ValueError("成交额主导度闸门序列只能是 majsh（BTC+ETH）或 btcsh（BTC）")
+    st["voldom_gate_n"] = int(st.get("voldom_gate_n", 180) or 180)
+    if not 6 <= st["voldom_gate_n"] <= 720:
+        raise ValueError("成交额主导度闸门求和根数需在 6–720 之间")
+    st["voldom_gate_q"] = float(st.get("voldom_gate_q", 0.8) or 0.8)
+    if not 0.55 <= st["voldom_gate_q"] <= 0.99:
+        raise ValueError("成交额主导度闸门分位阈值需在 0.55–0.99 之间")
+    st["voldom_gate_window"] = int(st.get("voldom_gate_window", 1080) or 1080)
+    if not 180 <= st["voldom_gate_window"] <= 3000:
+        raise ValueError("成交额主导度闸门分位窗口需在 180–3000 根之间")
     st["staged_entry_f1"] = float(st.get("staged_entry_f1", 0) or 0)
     if st["staged_entry_f1"] and not 0.05 <= st["staged_entry_f1"] <= 0.95:
         raise ValueError("分批入场首笔比例需为 0（关闭）或 0.05–0.95")
