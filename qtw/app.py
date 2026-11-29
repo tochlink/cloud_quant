@@ -1007,6 +1007,13 @@ def shadow_stinkbid():
     return ok(stinkbid_shadow.status())
 
 
+@app.get("/api/shadow/dipcombo")
+def shadow_dipcombo():
+    """#26 急跌接盘组合（#14 ×0.5 + #25）只读合成视图（纸面，默认关；QTW_SHADOW_DIPCOMBO=1 才返回合成权益）。"""
+    from . import dipcombo
+    return ok(dipcombo.status())
+
+
 @app.get("/api/shadow/trades")
 def shadow_trades():
     """影子子账本（#13 / #14 等候选策略）的开平记录。只做纸面记录，和主账本完全分开。"""
