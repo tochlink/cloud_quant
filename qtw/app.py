@@ -177,6 +177,8 @@ async def lifespan(_app: FastAPI):
     _marginadd.start()
     from . import stinkbid_shadow as _stinkbid  # #25 深度挂单接针做多影子（默认关；QTW_SHADOW_STINKBID=1 才启动，测试模式永不启动）
     _stinkbid.start()
+    from . import ctaflow_shadow as _ctaflow  # #27 CTA 仓位代理快速换仓顺势影子（默认关；QTW_SHADOW_CTAFLOW=1 才启动，测试模式永不启动）
+    _ctaflow.start()
     if _kick_after_freeze not in stream._on_host_freeze:
         stream._on_host_freeze.append(_kick_after_freeze)
     stream.start()
@@ -234,6 +236,11 @@ async def lifespan(_app: FastAPI):
         try:
             from . import stinkbid_shadow
             stinkbid_shadow.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from . import ctaflow_shadow
+            ctaflow_shadow.stop()
         except Exception:  # noqa: BLE001
             pass
         worker.stop()
@@ -1005,6 +1012,13 @@ def shadow_stinkbid():
     """#25 深度挂单接针（maker 限价 6σ）做多 12h 影子子账本状态（纸面，不计入主账本）。"""
     from . import stinkbid_shadow
     return ok(stinkbid_shadow.status())
+
+
+@app.get("/api/shadow/ctaflow")
+def shadow_ctaflow():
+    """#27 cta_flow_follow_1h 影子（默认关，只在 QTW_SHADOW_CTAFLOW=1 的纸面实例运行）。"""
+    from . import ctaflow_shadow
+    return ok(ctaflow_shadow.status())
 
 
 @app.get("/api/shadow/dipcombo")
