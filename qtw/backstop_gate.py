@@ -30,6 +30,15 @@ from .paths import DATA_DIR
 
 log = logging.getLogger(__name__)
 URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=WLCFLPCL"
+# 官方镜像 / 备用地址（同一条 Fed H.4.1 序列；任一成功即可，全部失败 → 保留旧缓存并失败开放）
+URLS = (URL,
+        "https://fred.stlouisfed.org/graph/fredgraph.csv?id=WLCFLPCL&cosd=2002-01-01",
+        "https://fred.stlouisfed.org/graph/fredgraph.csv?cosd=2002-01-01&id=WLCFLPCL&fq=Weekly%2C%20Ending%20Wednesday")
+TIMEOUT_SEC = 25.0
+# 2026-11-29 根因：FRED 对 "Mozilla/5.0" 这类 UA 会间歇性挂起（curl / Python-urllib 默认 UA 0.5 秒返回），故按次轮换 UA
+UAS = ("curl/8.5.0", "Python-urllib/3.12", "Mozilla/5.0")
+ATTEMPTS = 3
+BACKOFF_SEC = 2.0
 D_MS = 86_400_000
 LAG_DAYS = 3
 REFRESH_SEC = 6 * 3600.0
@@ -60,13 +69,24 @@ def parse_fred_csv(text: str) -> dict[int, float]:
 
 
 def _download() -> dict[int, float]:
-    req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        raw = r.read()
-    d = parse_fred_csv(raw.decode("utf-8", "replace"))
-    if not d:
-        raise RuntimeError("FRED WLCFLPCL 返回空数据")
-    return d
+    """依次尝试 URLS，每个地址最多 ATTEMPTS 次（指数退避，超时 TIMEOUT_SEC）；全部失败抛最后一个异常。空数据视为失败。"""
+    last: Exception = RuntimeError("无可用地址")
+    for url in URLS:
+        for i in range(ATTEMPTS):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": UAS[i % len(UAS)]})
+                with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as r:
+                    raw = r.read()
+                d = parse_fred_csv(raw.decode("utf-8", "replace"))
+                if not d:
+                    raise RuntimeError("FRED WLCFLPCL 返回空数据")
+                return d
+            except Exception as e:  # noqa: BLE001
+                last = e
+                log.warning("FRED 一级信贷下载失败（%s 第 %d/%d 次）：%s", url, i + 1, ATTEMPTS, e)
+                if i + 1 < ATTEMPTS:
+                    time.sleep(BACKOFF_SEC * (2 ** i))
+    raise last
 
 
 def _read_cache() -> dict[int, float]:
