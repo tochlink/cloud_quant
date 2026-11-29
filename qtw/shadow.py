@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from . import db
+from . import downtime as DT
 from . import settings as S
 from . import logtable as LT
 from . import pnl_adapt as PA
@@ -29,7 +30,7 @@ from .timeutil import iso, utcnow
 log = logging.getLogger(__name__)
 START_EQ = 1000.0
 # 事件型策略（#13 / #14）：只在触发 K 线收盘后的这么多根内入场；重启 / 停机后发现触发已过更久，就不补开（回测里不存在这种晚到的入场）
-EVENT_GRACE_BARS = 1
+EVENT_GRACE_BARS = DT.GRACE_BARS
 STATUSES = ("采用", "观察")
 _LOCK = threading.RLock()
 _BOOKS: dict[str, dict] = {}
@@ -152,7 +153,7 @@ def equity(b: dict) -> float:
     return b["realized"] + u
 
 
-def _close(cfg, b, s, px, reason, when, src):
+def _close(cfg, b, s, px, reason, when, src, extra: dict | None = None):
     p = b["positions"].pop(s)
     d = 1 if p["side"] == "long" else -1
     f = abs(p["qty"] * px) * _fee(cfg, p["market"])
@@ -161,7 +162,8 @@ def _close(cfg, b, s, px, reason, when, src):
     b["fees"] += f
     pnl = g - f - p["fee_in"]
     b["trades"].append({**p, "exit_time": when, "exit_price": px, "exit_reason": reason, "exit_src": src, "fee_out": f,
-                        "pnl_usdt": pnl, "return_pct": pnl / p["notional"] if p["notional"] else 0.0, "status": "closed"})
+                        "pnl_usdt": pnl, "return_pct": pnl / p["notional"] if p["notional"] else 0.0, "status": "closed",
+                        **(extra or {})})
     return pnl
 
 
@@ -173,10 +175,10 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
     """按最新已收盘 K 线做一次决策（离场 → 解锁 → 开仓）。data = {"spot": {sym: df}, "perp": {...}}。
     rows（可选）收集结构化的开 / 平明细 {"open": [...], "close": [...], "stale": [...]}，用于日志表格。"""
     spec = R.BY_ID[sid]
-    sig, ages, idx = R.latest_signals(sid, data, cfg, detail=True)
+    sig, ages, idx, sig_arr = R.latest_signals(sid, data, cfg, detail=True, arrays=True)
     event = R.is_event(sid)
     rows = rows if rows is not None else {}
-    for k in ("open", "close", "stale"):
+    for k in ("open", "close", "stale", "missed"):
         rows.setdefault(k, [])
 
     def bar_t(age):
@@ -197,9 +199,12 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
         last = {m: {s: data[m][s].iloc[-1] for s in data[m]} for m in ("spot", "perp")}
         # 最新已收盘 K 线的收盘时刻（事件型持仓按它判断是否到期，不看重算出来的信号是否还在）
         now_close = _ts(idx[-1]) + _bar_td(sid) if event and idx is not None and len(idx) else None
+        if event and now_close is not None:
+            _scan_missed(sid, b, sig_arr, idx, now_close, rows, ev)
         for s in list(b["positions"]):
             p = b["positions"][s]
             want = {1: "long", -1: "short"}.get(sig.get(s, 0), "flat")
+            extra = None
             if event:
                 exp = event_expiry(sid, p)
                 if exp is None or now_close is None:
@@ -209,6 +214,8 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
                 elif now_close >= exp:
                     late_h = (now_close - exp) / _bar_td(sid)
                     reason = "持有期满" + (f"（到期 {iso(exp.to_pydatetime())}，晚 {late_h:.0f} 根离场）" if late_h >= 1 else "")
+                    if late_h >= 1:  # 停机期间已到期 → 重启后按第一笔可用实时价补平，记录计划 vs 实际离场
+                        extra = {"overdue_exit": True, "scheduled_exit": iso(exp.to_pydatetime()), "overdue_bars": int(late_h)}
                 else:
                     continue  # 未到期：持有到 entry+H，不因重算信号提前 / 推迟离场
             elif want == p["side"]:
@@ -216,7 +223,7 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
             else:
                 reason = "信号转空仓" if want == "flat" else "信号反转"
             px, src = _px(venue, s, p["market"], last[p["market"]][s]["close"])
-            pnl = _close(c, b, s, px, reason, when, src)
+            pnl = _close(c, b, s, px, reason, when, src, extra)
             if spec.get("pnl_adapt") is not None:
                 PA.record_close(b, b["trades"][-1])
             ev.append(f"{s} 平{('多' if p['side'] == 'long' else '空')} @{px:.6g}")
@@ -296,6 +303,35 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
     return ev
 
 
+def _scan_missed(sid: str, b: dict, sig_arr: dict, idx, now_close: pd.Timestamp, rows: dict, ev: list) -> None:
+    """停机缺口补扫：上次决策之后、超过宽限的触发（含重算信号已经不在的、缺口长于 H 的）只记为 missed_downtime，绝不补记成交。
+    从未决策过的账本不扫（没有「停机」可言，避免把开账前的历史当成错过）。"""
+    lastd = _ts((b.get("last_decision") or {}).get("at")) if b.get("last_decision") else None
+    if lastd is None or idx is None or not len(idx) or not sig_arr:
+        return
+    bar, H = _bar_td(sid), _hold_bars(sid)
+    bms = int(bar / pd.Timedelta(milliseconds=1))
+    nms = int(now_close.value // 1_000_000)
+    n = 0
+    for s, v in sig_arr.items():
+        v = np.asarray(v)
+        for i in DT.event_onsets(v, H):
+            t0 = _ts(idx[i])
+            if t0 is None or t0 + bar <= lastd:  # 上次决策时已经能看到的触发，不算停机错过
+                continue
+            if not DT.entry_stale(int(t0.value // 1_000_000), nms, bms):
+                continue
+            if s in b["positions"] and _ts(b["positions"][s].get("signal_bar")) == t0:
+                continue
+            if DT.record_missed(b, {"symbol": s, "trigger": iso(t0.to_pydatetime()), "side": "long" if int(v[i]) > 0 else "short",
+                                    "late_bars": int(DT.late_bars(int(t0.value // 1_000_000) + bms, nms, bms)),
+                                    "logged_at": iso(now_close.to_pydatetime()), "src": "official_candles"}):
+                n += 1
+                rows["missed"].append([s, iso(t0.to_pydatetime()), int(DT.late_bars(int(t0.value // 1_000_000) + bms, nms, bms))])
+    if n:
+        ev.append(f"停机缺口补扫：{n} 个超过 {EVENT_GRACE_BARS} 根宽限的触发记为 missed_downtime（不补开、不回填成交）")
+
+
 OPEN_HEADERS = ["币种", "方向", "金额(U)", "开仓价"]
 CLOSE_HEADERS = ["币种", "方向", "开仓价", "平仓价", "盈亏(U)"]
 
@@ -311,6 +347,8 @@ def log_text(sid: str, rows: dict) -> str:
         parts.append(LT.block(f"{tag} 开仓", OPEN_HEADERS, rows["open"]))
     for n, a, t0 in rows.get("stale") or []:
         parts.append(f"\n{LT.stamp()} {tag}：触发已过 {a} 根（触发 K 线开盘 {t0} UTC），超过 {EVENT_GRACE_BARS} 根宽限，不补开 {n} 个币")
+    if rows.get("missed"):
+        parts.append(LT.block(f"{tag} 停机错过的触发（missed_downtime，不补开）", ["币种", "触发K线开盘(UTC)", "晚(根)"], rows["missed"]))
     return "".join(parts)
 
 
@@ -406,7 +444,7 @@ def status() -> list[dict]:
                     "equity": eq, "start_equity": b["start_equity"], "ret": eq / b["start_equity"] - 1, "fees": b["fees"],
                     "positions": pos, "closed_trades": len(cl), "wins": sum(1 for t in cl if t["pnl_usdt"] > 0),
                     "recent_trades": cl[-20:][::-1], "last_decision": b.get("last_decision"), "venue": b.get("venue"),
-                    "created_at": b.get("created_at")})
+                    "created_at": b.get("created_at"), "missed_downtime": (b.get("missed") or [])[-20:]})
     return out
 
 

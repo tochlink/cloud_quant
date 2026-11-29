@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.request
 
+from . import downtime as DT
 from . import logtable as LT
 from .timeutil import iso, utcnow
 
@@ -140,17 +141,42 @@ def step_exits(b: dict, now_ms: int, price) -> list[list]:
         if not px > 0:
             continue
         b["positions"].pop(s)
+        od = DT.overdue_info(int(p["exit_due_ms"]), now_ms, HR)
+        late = od is not None and od["overdue_bars"] >= 1  # 停机期间已到期：重启后第一笔可用价补平，记计划 vs 实际
         f = abs(p["qty"] * px) * FEE_TAKER
         g = p["qty"] * (px - p["entry"])
         b["realized"] += g - f
         b["fees"] += f
         pnl = g - f - p["fee_in"]
         b["marks"].pop(s, None)
-        b["trades"].append({**p, "exit_time": _iso_ms(now_ms), "exit_price": px, "exit_reason": f"持有期满 {HOLD_H}h",
+        reason = f"持有期满 {HOLD_H}h" + (f"（到期 {_iso_ms(p['exit_due_ms'])}，晚 {od['overdue_bars']} 根离场）" if late else "")
+        b["trades"].append({**p, "exit_time": _iso_ms(now_ms), "exit_price": px, "exit_reason": reason,
                             "exit_src": "okx_public/mark", "fee_out": f, "pnl_usdt": pnl,
-                            "return_pct": pnl / p["notional"] if p["notional"] else 0.0, "status": "closed"})
+                            "return_pct": pnl / p["notional"] if p["notional"] else 0.0, "status": "closed",
+                            **({"overdue_exit": True, "scheduled_exit": _iso_ms(p["exit_due_ms"]),
+                                "overdue_bars": od["overdue_bars"]} if late else {})})
         rows.append([s, "平多·永续", f"{p['entry']:.6g}", f"{px:.6g}", f"{pnl:+.2f}"])
     return rows
+
+
+def scan_missed(cs: list[list], hours: list[int], busy_until: int = 0) -> list[dict]:
+    """停机缺口补扫（纯函数）：cs = 官方 1h K 线 [ts, o, h, l, c] 升序；hours = 停机期间本该挂单的小时开盘时刻。
+    对每个小时按与实盘同口径的 lim（截至上一根收盘）检查该小时最低价是否穿价成交；会成交的只返回记录（missed_downtime），
+    绝不补记成交。命中后同币 HOLD_H 小时内视为持仓中不再挂单（与回测一致）；busy_until = 重启前已有持仓的到期时刻。"""
+    out = []
+    by = {int(r[0]): r for r in cs}
+    for h in sorted(hours):
+        if h < busy_until:
+            continue
+        bar = by.get(int(h))
+        upto = [r[4] for r in cs if r[0] < h]
+        if bar is None or not upto or by.get(int(h) - HR) is None:
+            continue
+        lim = limit_price(upto)
+        if lim and float(bar[3]) <= lim * (1 - PEN):
+            out.append({"trigger": _iso_ms(int(h)), "lim": float(lim), "low": float(bar[3]), "src": "okx_official_1h_low"})
+            busy_until = int(h) + HOLD_H * HR
+    return out
 
 
 def log_text(opens: list[list], closes: list[list]) -> str:
@@ -214,7 +240,12 @@ def enabled() -> bool:
     return os.environ.get("QTW_SHADOW_STINKBID") == "1" and os.environ.get("QTW_FORBID_LIVE") != "1"
 
 
-def _new_hour(b: dict, hour_ms: int) -> list[list]:
+def _ms_of(s: str) -> int:
+    from datetime import datetime, timezone
+    return int(datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _new_hour(b: dict, hour_ms: int, now_ms: int | None = None) -> list[list]:
     """整点：先用刚收盘的官方 1h K 线最低价核对上一小时未成交的挂单，再挂本小时新单。"""
     opens = []
     closes_by = {}
@@ -226,12 +257,23 @@ def _new_hour(b: dict, hour_ms: int) -> list[list]:
             continue
         prev = b.get("hour")
         a = b["arm"].get(s)
-        if a and prev is not None:
+        now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+        stale = prev is not None and DT.entry_stale(int(prev), now_ms, HR)
+        if a and prev is not None and not stale:
             bar = next((r for r in cs if r[0] == int(prev)), None)
             if bar is not None:
                 r = try_fill(b, s, bar[3], int(prev) + HR - 1, "okx_official_1h_low")
                 if r:
                     opens.append(r)
+        if prev is not None and int(hour_ms) - int(prev) > HR:
+            # 停机缺口：上一根挂单已过宽限（stale）+ 缺口里本该挂单的小时，按官方 K 线补扫，只记 missed_downtime
+            gap = ([int(prev)] if stale and a else []) + list(range(int(prev) + HR, int(hour_ms), HR))
+            p = b["positions"].get(s)
+            for m in scan_missed(cs, gap, int(p["exit_due_ms"]) if p else 0):
+                if DT.record_missed(b, {"symbol": s, **m, "logged_at": _iso_ms(now_ms),
+                                        "late_bars": int(DT.late_bars(_ms_of(m["trigger"]) + HR, now_ms, HR))}):
+                    log.info("影子子账本 %s（#%d）停机错过：%s 触发小时 %s UTC lim %.6g 最低 %.6g（missed_downtime，不补记成交）",
+                             SID, NO, s, m["trigger"], m["lim"], m["low"])
         upto = [r[4] for r in cs if r[0] < hour_ms]
         if upto and cs and cs[-1][0] == hour_ms - HR:
             closes_by[s] = upto
@@ -305,4 +347,5 @@ def status() -> dict:
         return base
     return {**base, "equity": equity(b), "start_equity": b["start_equity"], "positions": list(b["positions"].values()),
             "armed": b.get("arm", {}), "closed": len(b["trades"]) + int(b.get("trimmed_n", 0)),
-            "recent_trades": b["trades"][-20:][::-1], "events": b.get("events", [])[-20:], "skips": b.get("skips", [])[-20:]}
+            "recent_trades": b["trades"][-20:][::-1], "events": b.get("events", [])[-20:], "skips": b.get("skips", [])[-20:],
+            "missed_downtime": b.get("missed", [])[-20:]}

@@ -555,13 +555,14 @@ def run(sid: str, data: dict, cfg: dict, btc_spot=None) -> dict:
     return res
 
 
-def latest_signals(sid: str, data: dict, cfg: dict, detail: bool = False):
+def latest_signals(sid: str, data: dict, cfg: dict, detail: bool = False, arrays: bool = False):
     """最新一根已收盘 K 线上的目标方向 {sym: -1/0/1}（影子子账本在收盘事件里调用）。
-    detail=True 时返回 (方向, 信号已持续根数 {sym: int|None}, 对齐后的 K 线开盘时间索引)。"""
+    detail=True 时返回 (方向, 信号已持续根数 {sym: int|None}, 对齐后的 K 线开盘时间索引)；
+    再加 arrays=True 时多返回完整信号序列 {sym: array}（停机缺口补扫触发用）。"""
     spec = BY_ID[sid]
     fn = signal_fn(sid)
     if fn is None or spec.get("separate_sim"):
-        return ({}, {}, None) if detail else {}
+        return (({}, {}, None, {}) if arrays else ({}, {}, None)) if detail else {}
     syms = sorted(s for s in data.get("spot", {}) if s in data.get("perp", {}))
     ind = {m: {s: data[m][s].set_index("open_time", drop=False) for s in syms} for m in ("spot", "perp")}
     idx = None
@@ -574,6 +575,8 @@ def latest_signals(sid: str, data: dict, cfg: dict, detail: bool = False):
     last = {s: int(v[-1]) for s, v in sig.items()}
     if not detail:
         return last
+    if arrays:
+        return last, _signal_ages(sig, spec), idx, sig
     return last, _signal_ages(sig, spec), idx
 
 
