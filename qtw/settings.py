@@ -183,6 +183,16 @@ DEFAULTS: dict[str, Any] = {
         "levtok_gate_sum_n": 7,
         "levtok_gate_trend_n": 90,
         "levtok_gate_stale_days": 3.0,
+        # 2026-11-28：可选 BTC × 黄金（OKX 官方 XAUT-USDT）日收益 90 日相关体制闸门（默认关闭；回测与模拟盘 / 实盘同一函数
+        # qtw/btcgold_gate.block_mask）。rho90 > 其 90 日均线（数字黄金叙事加强）时不新开空（cap_short_off，从不拦多）。
+        # 研究（scratch/btcgoldcorr4h、output/research_btc_gold_corr_regime_gate_4h.csv、docs/btc_gold_corr_regime_gate_4h.md）：
+        # 先验 rho60_trend_n180_cap_short_off 1/9 否决；非先验 rho90_trend_n90_cap_short_off 7/9，post OKX +78.1% vs +59.9%、
+        # Gate +78.5% vs +60.3%，逐月 6/3，n45–150 邻域稳定、平移安慰剂全更差，但 W=60 同形式崩、深未见边际薄 → 弱观察，
+        # 只做纸面前向检验（8807 paper-btcgold）。环境变量 QTW_BTCGOLD_GATE=1 强制开启。
+        "btcgold_gate_enabled": False,
+        "btcgold_gate_corr_w": 90,
+        "btcgold_gate_trend_n": 90,
+        "btcgold_gate_stale_days": 3.0,
         # 2026-11-28：可选主流币成交额主导度闸门（默认关闭；回测与模拟盘 / 实盘同一函数 qtw/voldom_gate.block_mask）。
         # 7 币池（默认 8 币去 BNB）官方永续 4h 成交额中 BTC+ETH 的 180 根（30 天）占比，在前 1080 根（180 天）里的分位 p：
         # p ≤ 0.2（山寨投机过热）不新开多，p ≥ 0.8（资金挤回主流币 = 去杠杆）不新开空（contra_both）。研究（scratch/btcvoldom4h/run.py、
@@ -382,6 +392,8 @@ def load() -> dict:
             out["strategy"]["backstop_gate_enabled"] = True  # 纸面前向检验实例（paper-backstop）用环境变量强制开启一级信贷闸门
         if str(os.environ.get("QTW_LEVTOK_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["levtok_gate_enabled"] = True  # 纸面前向检验实例（paper-levtok）用环境变量强制开启杠杆代币多空比闸门
+        if str(os.environ.get("QTW_BTCGOLD_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
+            out["strategy"]["btcgold_gate_enabled"] = True  # 纸面前向检验实例（paper-btcgold）用环境变量强制开启 BTC-黄金相关闸门
         if str(os.environ.get("QTW_VOLDOM_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["voldom_gate_enabled"] = True  # 纸面前向检验实例（paper-voldom）用环境变量强制开启主流币成交额主导度闸门
         if str(os.environ.get("QTW_VOLFB_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
@@ -586,6 +598,16 @@ def validate(s: dict) -> dict:
     st["levtok_gate_stale_days"] = float(st.get("levtok_gate_stale_days", 3.0) or 3.0)
     if not 2 <= st["levtok_gate_stale_days"] <= 14:
         raise ValueError("杠杆代币数据过期阈值需在 2–14 天之间")
+    st["btcgold_gate_enabled"] = _as_bool(st.get("btcgold_gate_enabled", False))
+    st["btcgold_gate_corr_w"] = int(st.get("btcgold_gate_corr_w", 90) or 90)
+    if not 20 <= st["btcgold_gate_corr_w"] <= 365:
+        raise ValueError("BTC-黄金相关窗口天数需在 20–365 之间")
+    st["btcgold_gate_trend_n"] = int(st.get("btcgold_gate_trend_n", 90) or 90)
+    if not 5 <= st["btcgold_gate_trend_n"] <= 365:
+        raise ValueError("BTC-黄金相关均线天数需在 5–365 之间")
+    st["btcgold_gate_stale_days"] = float(st.get("btcgold_gate_stale_days", 3.0) or 3.0)
+    if not 2 <= st["btcgold_gate_stale_days"] <= 14:
+        raise ValueError("BTC-黄金数据过期阈值需在 2–14 天之间")
     st["voldom_gate_enabled"] = _as_bool(st.get("voldom_gate_enabled", False))
     st["voldom_gate_series"] = str(st.get("voldom_gate_series") or "majsh").lower()
     if st["voldom_gate_series"] not in ("majsh", "btcsh"):

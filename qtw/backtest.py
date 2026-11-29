@@ -129,7 +129,8 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
                  lending_rates: tuple | None = None, custody_data: tuple | None = None,
                  cryptoeq_data: tuple | None = None, usd_data: tuple | None = None,
                  mof_data: tuple | None = None, backstop_data: tuple | None = None,
-                 cp_data: tuple | None = None, levtok_data: tuple | None = None) -> dict:
+                 cp_data: tuple | None = None, levtok_data: tuple | None = None,
+                 btcgold_data: tuple | None = None) -> dict:
     """signals：可选，多策略注册表（qtw.strategies）用的信号函数 f(ind, idx, syms) -> {symbol: 逐根 {-1,0,1}}，
     替换默认双均线合成信号；执行、止损、仓位、费用与默认完全同一套。None = 默认策略 #1（逐字节不变）。
     btc_spot：可选，BTCUSDT 现货 K 线，只供 BTC 体制过滤（btc_regime_ma）使用、不参与交易。标的里没有 BTCUSDT 时，
@@ -372,6 +373,17 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         else:
             LGB = np.asarray(LGB, dtype=bool) | TBL
             DBS = np.asarray(DBS, dtype=bool) | TBS
+    # 可选 BTC × 黄金日收益 90 日相关闸门（btcgold_gate_enabled，默认关）：与引擎同一函数 btcgold_gate.block_mask；已知（日 + 24h）的最新一日
+    # rho90(BTC, XAUT) > 其 90 日均线（flag=1）时拦新开空（cap_short_off，从不拦多）；并入 DBS（第 i 根开盘入场用 DBS[i−1]，含反手）。
+    # btcgold_data = (UTC 日毫秒, BTC 收盘, XAUT 收盘) 可注入真实历史。
+    bgc_info = {"enabled": bool(st.get("btcgold_gate_enabled", False))}
+    if bgc_info["enabled"]:
+        from . import btcgold_gate as BGC
+        _om = pd.DatetimeIndex(pd.to_datetime(idx, utc=True)).as_unit("ms").asi8
+        _gk, _gb, _gx = (btcgold_data if btcgold_data is not None else (None, None, None))
+        _gbl, GCS, _gf = BGC.block_mask(st, _om, _gk, _gb, _gx)
+        bgc_info.update(blocked_short_bars=int(GCS.sum()), nan_bars=int(np.isnan(_gf).sum()), bars=int(len(idx)))
+        DBS = np.asarray(DBS, dtype=bool) | GCS
     # 可选主流币成交额主导度闸门（voldom_gate_enabled，默认关）：与引擎同一函数 voldom_gate.block_mask；7 币池官方永续 4h 成交额中
     # BTC+ETH 的 n 根占比在前 window 根里的分位 p ≤ 1−q 拦新开多、p ≥ q 拦新开空（contra_both）；第 j 根用含第 j 根在内的成交量
     # （收盘时已知，与信号同一时刻），并入 LGB / DBS（第 i 根开盘入场用 [i−1]）。7 币不全时失败开放（不拦）。
@@ -925,6 +937,7 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         "mof_gate": mg_info,
         "backstop_gate": bg_info,
         "levtok_gate": lt_info,
+        "btcgold_gate": bgc_info,
         "voldom_gate": vd_info,
         "volfb_gate": fb_info,
         "gate_vote": gv_info,
