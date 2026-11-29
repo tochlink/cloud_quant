@@ -179,6 +179,8 @@ async def lifespan(_app: FastAPI):
     _stinkbid.start()
     from . import ctaflow_shadow as _ctaflow  # #27 CTA 仓位代理快速换仓顺势影子（默认关；QTW_SHADOW_CTAFLOW=1 才启动，测试模式永不启动）
     _ctaflow.start()
+    from . import rotation_shadow as _rotation  # #28 单币特质急涨 → 做多其余币轮动影子（默认关；QTW_SHADOW_ROTATION=1 才启动，测试模式永不启动）
+    _rotation.start()
     if _kick_after_freeze not in stream._on_host_freeze:
         stream._on_host_freeze.append(_kick_after_freeze)
     stream.start()
@@ -241,6 +243,11 @@ async def lifespan(_app: FastAPI):
         try:
             from . import ctaflow_shadow
             ctaflow_shadow.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from . import rotation_shadow
+            rotation_shadow.stop()
         except Exception:  # noqa: BLE001
             pass
         worker.stop()
@@ -1019,6 +1026,13 @@ def shadow_ctaflow():
     """#27 cta_flow_follow_1h 影子（默认关，只在 QTW_SHADOW_CTAFLOW=1 的纸面实例运行）。"""
     from . import ctaflow_shadow
     return ok(ctaflow_shadow.status())
+
+
+@app.get("/api/shadow/rotation")
+def shadow_rotation():
+    """#28 idio_pump_rotation_1h 影子（默认关，只在 QTW_SHADOW_ROTATION=1 的纸面实例运行）。"""
+    from . import rotation_shadow
+    return ok(rotation_shadow.status())
 
 
 @app.get("/api/shadow/dipcombo")
