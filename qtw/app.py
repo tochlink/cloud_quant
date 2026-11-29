@@ -175,6 +175,8 @@ async def lifespan(_app: FastAPI):
     _levtier.start()
     from . import marginadd_shadow as _marginadd  # #21 币安杠杆新增交易对公告做空影子（默认关；QTW_SHADOW_MARGINADD=1 才启动，测试模式永不启动）
     _marginadd.start()
+    from . import stinkbid_shadow as _stinkbid  # #25 深度挂单接针做多影子（默认关；QTW_SHADOW_STINKBID=1 才启动，测试模式永不启动）
+    _stinkbid.start()
     if _kick_after_freeze not in stream._on_host_freeze:
         stream._on_host_freeze.append(_kick_after_freeze)
     stream.start()
@@ -227,6 +229,11 @@ async def lifespan(_app: FastAPI):
         try:
             from . import btcwit_shadow
             btcwit_shadow.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from . import stinkbid_shadow
+            stinkbid_shadow.stop()
         except Exception:  # noqa: BLE001
             pass
         worker.stop()
@@ -991,6 +998,13 @@ def shadow_btcwit():
     """#18 BTC 区块见证占比 4h 突发顺势影子子账本状态（纸面，不计入主账本）。"""
     from . import btcwit_shadow
     return ok(btcwit_shadow.status())
+
+
+@app.get("/api/shadow/stinkbid")
+def shadow_stinkbid():
+    """#25 深度挂单接针（maker 限价 6σ）做多 12h 影子子账本状态（纸面，不计入主账本）。"""
+    from . import stinkbid_shadow
+    return ok(stinkbid_shadow.status())
 
 
 @app.get("/api/shadow/trades")
