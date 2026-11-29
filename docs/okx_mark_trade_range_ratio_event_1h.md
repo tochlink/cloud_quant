@@ -1,0 +1,21 @@
+# 短线新族：OKX 标记价 vs 成交价 1h K 线振幅比突发 → 8 币永续篮子（2026-11-28 ~20:45 – 21:00 PST，研究，不改默认；否决）
+
+- 查重（先做）：`docs/STRATEGY_FORMULAS.md`、`docs/*.md`、`output/research_*.csv`、记忆笔记检索 mark price / mark candle / index price / premium / wick / stinkbid / okx_premium_cojump / 15m wick fade / range ratio。相近但不同：`okx_premium_cojump_event_1h`、`okx_premium_dispersion_shock_event_1h`（标记 / 指数**收盘**溢价）、`15m_wick_fade`（只用成交价单根影线 / ATR）、`stinkbid_maker_limit_event_1h`、`mark_price_stop_trigger` / `mark_price_wick_vs_liq_price`（风控验证，不是信号）。本族用**同一合约成交价 K 线振幅 / 标记价 K 线振幅**（成交价超出标记价的插针 = 本所流动性真空），此前未作信号测过。
+- 官方历史深度（实测）：OKX `market/history-mark-price-candles`（X-USDT-SWAP, 1H）d8 + new8 16 币全部从 2022-01-01 起（每币 43,036 根，只留 confirm=1），远早于 2026-03-05，可回测，无需记录器。Gate `futures/usdt/candlesticks mark_X_USDT` 1h 只给最近 9,990 根（2025-10 起），只做 Gate 自身触发稳健性行。
+- 公式（看 PnL 前锁定 `scratch/markrange1h/PRE_REGISTER.json`，sha256 `3487dc235f3c69a0142779934c2bc52defac381333691316fb35553799f83e34`，32 格）：
+  - `x_i,t = ln((H_成交 − L_成交) / (H_标记 − L_标记))`（已收盘 1h）；`z_i,t` 对过去 168h（截至 t−1，最少 84）标准化；有效币 ≥ 7。
+  - 方向：`D_t = Σ max(0, L_标记 − L_成交)/C_标记 − Σ max(0, H_成交 − H_标记)/C_标记`（下插针超出为正）；contra：D>0 做多篮子、D<0 做空；mom 反之。
+  - 事件：`medz` 篮子 z 中位数 ≥ k；`br` z ≥ k 的币占比 ≥ 0.5。网格 metric {medz, br} × k {2, 3} × mode {contra, mom} × H {6, 12, 24, 48}。
+  - 下一根 1h 开盘吃单，等权 8 币永续，持 H 小时开盘离场，不重叠，计官方资金费；费率 taker 5.1 bps/边（压力 15.1）。
+  - 先验 `medz_k2_contra_H24`；回退 `br_k3_contra_H12`。
+- 数据：OKX 官方 1h 永续 d8 2022-01-29 07:00 → 2026-11-27 19:00 UTC（42,325 根）；new8（LINK LTC DOT TRX BCH ATOM NEAR UNI，自身标记 / 成交触发）2022-01-29 18:00 → 2026-11-27 19:00 UTC；Gate 官方 1h 永续 d8 2025-09-24 08:00 → 2026-11-27 19:00 UTC（10,308 根）；官方资金费。切分 train（深未见 < 2024-10-21）/ test（< 2026-03-05）/ post / gate_window（2025-09-28 →）。
+- 结果（`output/research_okx_mark_trade_range_ratio_event_1h.csv` 1,792 行；`_scorecard.csv`；随机时点安慰剂 `_random_placebo.csv`），每笔净收益 bps（真实费，括号为笔数）：
+  - 事件极稀：OKX d8 篮子 medz ≥ 2 五年只有 26 小时、≥ 3 只有 7 小时；new8 8 / 4；Gate 自身 35 / 13。
+  - 先验 `medz_k2_contra_H24`：OKX d8 −73.6 (13) / +139.0 (7) / **−82.6 (6, t −2.18)**，new8 −78.9 / −158.9 / −23.0，Gate post −82.5 / gate_window +33.9；8 槽 2/8；post 月份 0/4 为正；压力费 post −102.6；+720h 平移 post +49.1、−720h +27.0（都好于真实）；随机时点 post 百分位 0.275。
+  - 回退 `br_k3_contra_H12`：OKX d8 −40.3 (8) / −45.8 (1) / +2.0 (3)，不可用（test 1 笔），3/8；压力费 post −18.0。
+  - 32 格中可用 8/8 为 0。最好的非先验 `br_k2_contra_H6` 7/8：OKX d8 +0.5 (18) / +7.2 (17) / +29.6 (15, t 1.33)，Gate post +29.3、gate_window +68.5 (24, t 2.5)，但 new8 test / post 只有 2 / 1 笔，压力费 train / test 转负（−19.5 / −12.8），Gate 自身触发 post −27.3 (36)，邻域 H12 post +0.3、H24 −24.2、H48 −82.8 崩。事后非先验，不提升。
+  - 安慰剂：OKX d8 三段全正的格数 真实 6、+720h 3、−720h 1 —— 只略多于平移，且真实格每笔都很薄。
+- 结论：**否决**，不实现、不进观察、不加模拟盘、不改默认，无代码改动。成交价相对标记价的振幅突发在 1h 篮子上太稀（5 年几十次），先验 post 显著为负，回退不可用，唯一 7/8 是薄边事后格且 Gate 自身触发相反。
+- **勿重测**：不要换 k / H / 阈值 / 方向 / medz↔br、换 z 窗口、改成单币事件、只用上 / 下插针超出量、用指数价代替标记价（成交 vs 指数振幅比）、Gate 自身振幅比、15m / 4h 周期或 maker 挂单版本。
+- 文件（不入库）：CSV 见上；原始官方标记 K 线 `scratch/markrange1h/raw/`；脚本 `scratch/markrange1h/{fetch,run}.py`、`PRE_REGISTER.json`。
+- 下一轮（长线）：换一个新的官方数据源做 4h 默认书入场闸门（先查重；Deribit 期权偏斜、期限结构、put/call、保险基金、交割合约期限结构都已测过）。短线备选：8 币篮子资金费中位数符号翻转 1h 事件（需先和 basket_funding_extreme_event_1h / basket_funding_regime_gate_4h / funding_momentum_gate_4h 查重）。
