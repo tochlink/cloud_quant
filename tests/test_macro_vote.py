@@ -83,3 +83,17 @@ def test_settings_default_validation_env(monkeypatch):
     monkeypatch.setenv("QTW_MACRO_VOTE", "9,x")
     st = S.load()["strategy"]
     assert not (st["macro_vote_kl"] == 9)
+
+
+def test_crowd_es_env_stack(monkeypatch):
+    # 跨层叠加纸面实例（paper-xlstack）：QTW_CROWD_ES=1 只覆盖 #10 的四个仓位参数，与 QTW_MACRO_VOTE 可同时生效；不设时默认不变
+    monkeypatch.delenv("QTW_CROWD_ES", raising=False)
+    st0 = S.load()["strategy"]
+    assert st0["side_crowd_cap"] == S.DEFAULTS["strategy"]["side_crowd_cap"] and st0["name_es_w"] == S.DEFAULTS["strategy"]["name_es_w"]
+    monkeypatch.setenv("QTW_CROWD_ES", "1")
+    monkeypatch.setenv("QTW_MACRO_VOTE", "2,1")
+    st = S.load()["strategy"]
+    assert (st["side_crowd_cap"], st["side_crowd_mult"], st["name_es_w"], st["name_es_k"]) == (5.0, 1.25, 120, 2.0)
+    assert st["macro_vote_enabled"] is True and (st["macro_vote_kl"], st["macro_vote_ks"]) == (2, 1)
+    v = S.validate(S._merge(S.DEFAULTS, {"strategy": {k: st[k] for k in ("side_crowd_cap", "side_crowd_mult", "name_es_w", "name_es_k")}}))["strategy"]
+    assert v["side_crowd_cap"] == 5.0 and v["name_es_w"] == 120

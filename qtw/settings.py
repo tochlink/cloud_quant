@@ -417,6 +417,9 @@ def load() -> dict:
         if len(_mv) == 2 and all(x.strip().isdigit() and 0 <= int(x) <= 7 for x in _mv):
             out["strategy"]["macro_vote_enabled"] = True  # 纸面前向检验实例（paper-macrovote）用环境变量强制宏观闸门分方向投票
             out["strategy"]["macro_vote_kl"], out["strategy"]["macro_vote_ks"] = int(_mv[0]), int(_mv[1])
+        if str(os.environ.get("QTW_CROWD_ES", "")).strip().lower() in ("1", "true", "yes", "on"):
+            # 纸面前向检验实例（paper-xlstack）用环境变量强制 #10 仓位层（同侧拥挤上限 C5 m1.25 + ES 尾部厚度 W120 k2），与宏观投票叠加
+            out["strategy"].update(side_crowd_cap=5.0, side_crowd_mult=1.25, name_es_w=120, name_es_k=2.0)
         out["strategy"]["fast_exit_tf"] = "off"  # 已存的旧值（5m / 10m / 1d）也不生效，见 validate() 注释
         for k in ("live_enabled", "okx_demo", "gate_testnet"):  # 旧存档里的字符串 "false" 不能被当成 True（实盘闸门 / 模拟盘开关）
             out["live"][k] = _as_bool(out["live"].get(k, DEFAULTS["live"][k]))
