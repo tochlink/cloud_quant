@@ -30,6 +30,7 @@ from . import mof_gate as MOFG
 from . import backstop_gate as BSG
 from . import levtok_gate as LTG
 from . import btcgold_gate as BGC
+from . import cfpb_gate as CFG
 from . import voldom_gate as VDG
 from . import volfb_gate as FBG
 from .strategy import bar_close_equity, btc_regime_blocks_long, regime_vote_lengths, combine, es_tail_mult, hedge_pair_mask, side_crowd_scales, indicators, last_cross, ls_parity_scales, market_of, name_vol_mult, port_vol_factor, side_of, trend_ok, chop_ok, elder_short_ok
@@ -531,6 +532,32 @@ def _btcgold_gate_state(cfg: dict, frames: dict) -> dict:
     return out
 
 
+def _cfpb_gate_state(cfg: dict, frames: dict) -> dict:
+    """可选 CFPB 加密诈骗投诉量闸门（默认关）：刷新 CFPB 官方 API 缓存（每 12 小时，运行中自动），返回最近已收盘信号 K 线开盘时间上的状态。
+    取不到 / 过旧时失败开放（不拦）并记日志。_fk/_fv 供本轮各币复用同一份数据（不进 API 输出）。"""
+    st = cfg["strategy"]
+    if not bool(st.get("cfpb_gate_enabled", False)):
+        return {"enabled": False, "block_long": False, "block_short": False}
+    t_open = None
+    try:
+        for m in ("perp", "spot"):
+            for df in (frames.get(m) or {}).values():
+                if df is not None and len(df):
+                    v = int(pd.Timestamp(df["open_time"].iloc[-1]).value // 1_000_000)
+                    t_open = v if t_open is None else max(t_open, v)
+    except Exception:  # noqa: BLE001
+        t_open = None
+    out = CFG.state(st, t_open)
+    try:
+        fk, fv = CFG.series(fetch=False)
+        out["_fk"], out["_fv"] = fk, fv
+    except Exception:  # noqa: BLE001
+        pass
+    if out.get("eval_open_ms"):
+        out["eval_open"] = iso(pd.Timestamp(out["eval_open_ms"], unit="ms", tz="UTC").to_pydatetime())
+    return out
+
+
 def _levtok_gate_state(cfg: dict, frames: dict) -> dict:
     """可选 Gate BTC 杠杆代币多空成交额比闸门（默认关）：刷新 Gate 官方日 K 缓存（每 1 小时，运行中自动），返回最近已收盘信号 K 线开盘时间上的状态。
     取不到 / 过旧时失败开放（不拦）并记日志。_ks/_lv/_sv 供本轮各币复用同一份数据（不进 API 输出）。"""
@@ -815,6 +842,7 @@ def compute_signals(cfg: dict, with_quotes: bool = True) -> dict:
     bgs = _backstop_gate_state(cfg, frames)
     ltg = _levtok_gate_state(cfg, frames)
     bgc = _btcgold_gate_state(cfg, frames)
+    cfg_g = _cfpb_gate_state(cfg, frames)
     vdg = _voldom_gate_state(cfg, frames, venue)
     gv_k = int(st.get("gate_vote_k", 0) or 0)
     mv_on = bool(st.get("macro_vote_enabled", False))  # 宏观闸门分方向投票（与回测同口径）
@@ -992,6 +1020,13 @@ def compute_signals(cfg: dict, with_quotes: bool = True) -> dict:
             row["btcgold_block_short"] = bool(gbs[0])
             if sig < 0 and bool(gbs[0]):
                 row["btcgold_ok"] = False
+        if cfg_g["enabled"]:
+            # 可选 CFPB 加密诈骗投诉闸门（与回测同一函数 cfpb_gate.block_mask）：flag=1（28 日投诉和高于 90 日均值）拦新开多、flag=0 拦新开空
+            fbl_, fbs_, ff_ = CFG.block_mask(st, [int(pd.Timestamp(last["open_time"]).value // 1_000_000)], cfg_g.get("_fk"), cfg_g.get("_fv"))
+            row["cfpb_flag"] = int(ff_[0]) if ff_[0] == ff_[0] else None
+            row["cfpb_block_long"], row["cfpb_block_short"] = bool(fbl_[0]), bool(fbs_[0])
+            if (sig > 0 and bool(fbl_[0])) or (sig < 0 and bool(fbs_[0])):
+                row["cfpb_ok"] = False
         if vdg["enabled"]:
             # 可选主流币成交额主导度闸门（与回测同一函数 voldom_gate.block_mask）：BTC+ETH 成交额占比分位 ≤ 1−q 拦新开多、≥ q 拦新开空
             vbl, vbs, vp = VDG.block_mask(st, venue, [int(pd.Timestamp(last["open_time"]).value // 1_000_000)], frames.get("perp") or {})
@@ -1134,6 +1169,14 @@ def compute_signals(cfg: dict, with_quotes: bool = True) -> dict:
             exit_, state = "—", "volfb_wait"
             row["stop_source"] = "suggested"
             row["stop_side"] = side
+        elif row.get("cfpb_ok") is False:
+            entry = (f"CFPB 加密诈骗投诉闸门：最新已知日（{cfg_g.get('day')}）{cfg_g.get('window')} 日 Virtual currency 诈骗投诉 {cfg_g.get('s')}"
+                     + (" > " if sig > 0 else " ≤ ") + f"{cfg_g.get('trend_n')} 日均值 {cfg_g.get('ma')}"
+                     + ("（散户受骗潮 = risk-off），暂不新开多单" if sig > 0 else "（受骗潮消退 = risk-on），暂不新开空单")
+                     + "（状态翻转后恢复；已有持仓不受影响）")
+            exit_, state = "—", "cfpb_wait"
+            row["stop_source"] = "suggested"
+            row["stop_side"] = side
         elif row.get("btcgold_ok") is False:
             entry = (f"BTC-黄金相关闸门：最新已知日（{bgc.get('day')}）BTC 与 XAUT 日收益 {bgc.get('corr_w')} 日相关 {bgc.get('rho')}"
                      f" > {bgc.get('trend_n')} 日均线 {bgc.get('ma')}（数字黄金叙事加强），暂不新开空单（相关回落到均线下后恢复；已有持仓与多单不受影响）")
@@ -1228,6 +1271,7 @@ def compute_signals(cfg: dict, with_quotes: bool = True) -> dict:
             "backstop_gate": {k: v for k, v in bgs.items() if not k.startswith("_")},
             "levtok_gate": {k: v for k, v in ltg.items() if not k.startswith("_")},
             "btcgold_gate": {k: v for k, v in bgc.items() if not k.startswith("_")},
+            "cfpb_gate": {k: v for k, v in cfg_g.items() if not k.startswith("_")},
             "voldom_gate": {k: v for k, v in vdg.items() if not k.startswith("_")},
             "adaptive": cfg.get("_adaptive"),
             "rows": rows, "errors": errs}
@@ -1458,7 +1502,7 @@ def run_cycle(cfg: dict | None = None, note: str = "") -> dict:
         want = {}
         for s in cfg["symbols"]:
             r = rows.get(s)
-            if not r or s in bk.positions or s in bk.halts or r["signal"] == 0 or block_active(bk, s, r, bool(st.get("_fast_exit_research"))) or r.get("trend_ok") is False or r.get("regime_ok") is False or r.get("chop_ok") is False or r.get("elder_ok") is False or r.get("bias_ok") is False or r.get("lending_ok") is False or r.get("custody_ok") is False or r.get("cryptoeq_ok") is False or r.get("usd_ok") is False or r.get("cp_ok") is False or r.get("mof_ok") is False or r.get("backstop_ok") is False or r.get("levtok_ok") is False or r.get("btcgold_ok") is False or r.get("voldom_ok") is False or r.get("volfb_ok") is False or r.get("gatevote_ok") is False or r.get("macrovote_ok") is False or r.get("state") == "short_paused":
+            if not r or s in bk.positions or s in bk.halts or r["signal"] == 0 or block_active(bk, s, r, bool(st.get("_fast_exit_research"))) or r.get("trend_ok") is False or r.get("regime_ok") is False or r.get("chop_ok") is False or r.get("elder_ok") is False or r.get("bias_ok") is False or r.get("lending_ok") is False or r.get("custody_ok") is False or r.get("cryptoeq_ok") is False or r.get("usd_ok") is False or r.get("cp_ok") is False or r.get("mof_ok") is False or r.get("backstop_ok") is False or r.get("levtok_ok") is False or r.get("btcgold_ok") is False or r.get("cfpb_ok") is False or r.get("voldom_ok") is False or r.get("volfb_ok") is False or r.get("gatevote_ok") is False or r.get("macrovote_ok") is False or r.get("state") == "short_paused":
                 continue
             if r["side"] == "long" and not rk["allow_spot_long"] or r["side"] == "short" and not rk["allow_perp_short"]:
                 continue

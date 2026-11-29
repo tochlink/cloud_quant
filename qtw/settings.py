@@ -193,6 +193,16 @@ DEFAULTS: dict[str, Any] = {
         "btcgold_gate_corr_w": 90,
         "btcgold_gate_trend_n": 90,
         "btcgold_gate_stale_days": 3.0,
+        # 2026-11-28：可选美国 CFPB 官方消费者投诉库「Virtual currency / Fraud or scam」投诉量体制闸门（默认关闭；回测与模拟盘 / 实盘
+        # 同一函数 qtw/cfpb_gate.block_mask）。28 日投诉和 > 其 90 日均值（散户受骗潮）拦新开多、否则拦新开空（both），日 + 31 天起用。
+        # 研究（scratch/cfpbcrypto4h、output/research_cfpb_crypto_complaints_gate_4h.csv、docs/cfpb_crypto_complaints_gate_4h.md）：
+        # 先验族内 vcf28_trend_n90_both 9/9（三组深未见 / 调参 / 2026-03 后全胜），post OKX +69.4% vs +59.9%、Gate +69.9% vs +60.3%，
+        # 压力费、未调参 new8 两所 pre/post 都更好，8 个时移安慰剂 ≤2/9，n75/n105 稳；但 post 逐月只有 3/3、n150+ 深未见崩 → 强观察，
+        # 不改默认，只做纸面前向检验（8808 paper-cfpb）。环境变量 QTW_CFPB_GATE=1 强制开启。
+        "cfpb_gate_enabled": False,
+        "cfpb_gate_window": 28,
+        "cfpb_gate_trend_n": 90,
+        "cfpb_gate_stale_days": 10.0,
         # 2026-11-28：可选主流币成交额主导度闸门（默认关闭；回测与模拟盘 / 实盘同一函数 qtw/voldom_gate.block_mask）。
         # 7 币池（默认 8 币去 BNB）官方永续 4h 成交额中 BTC+ETH 的 180 根（30 天）占比，在前 1080 根（180 天）里的分位 p：
         # p ≤ 0.2（山寨投机过热）不新开多，p ≥ 0.8（资金挤回主流币 = 去杠杆）不新开空（contra_both）。研究（scratch/btcvoldom4h/run.py、
@@ -394,6 +404,8 @@ def load() -> dict:
             out["strategy"]["levtok_gate_enabled"] = True  # 纸面前向检验实例（paper-levtok）用环境变量强制开启杠杆代币多空比闸门
         if str(os.environ.get("QTW_BTCGOLD_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["btcgold_gate_enabled"] = True  # 纸面前向检验实例（paper-btcgold）用环境变量强制开启 BTC-黄金相关闸门
+        if str(os.environ.get("QTW_CFPB_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
+            out["strategy"]["cfpb_gate_enabled"] = True  # 纸面前向检验实例（paper-cfpb）用环境变量强制开启 CFPB 加密诈骗投诉闸门
         if str(os.environ.get("QTW_VOLDOM_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["voldom_gate_enabled"] = True  # 纸面前向检验实例（paper-voldom）用环境变量强制开启主流币成交额主导度闸门
         if str(os.environ.get("QTW_VOLFB_GATE", "")).strip().lower() in ("1", "true", "yes", "on"):
@@ -608,6 +620,16 @@ def validate(s: dict) -> dict:
     st["btcgold_gate_stale_days"] = float(st.get("btcgold_gate_stale_days", 3.0) or 3.0)
     if not 2 <= st["btcgold_gate_stale_days"] <= 14:
         raise ValueError("BTC-黄金数据过期阈值需在 2–14 天之间")
+    st["cfpb_gate_enabled"] = _as_bool(st.get("cfpb_gate_enabled", False))
+    st["cfpb_gate_window"] = int(st.get("cfpb_gate_window", 28) or 28)
+    if not 7 <= st["cfpb_gate_window"] <= 90:
+        raise ValueError("CFPB 投诉滚动和天数需在 7–90 之间")
+    st["cfpb_gate_trend_n"] = int(st.get("cfpb_gate_trend_n", 90) or 90)
+    if not 20 <= st["cfpb_gate_trend_n"] <= 365:
+        raise ValueError("CFPB 投诉均线天数需在 20–365 之间")
+    st["cfpb_gate_stale_days"] = float(st.get("cfpb_gate_stale_days", 10.0) or 10.0)
+    if not 3 <= st["cfpb_gate_stale_days"] <= 30:
+        raise ValueError("CFPB 投诉数据过期阈值需在 3–30 天之间")
     st["voldom_gate_enabled"] = _as_bool(st.get("voldom_gate_enabled", False))
     st["voldom_gate_series"] = str(st.get("voldom_gate_series") or "majsh").lower()
     if st["voldom_gate_series"] not in ("majsh", "btcsh"):

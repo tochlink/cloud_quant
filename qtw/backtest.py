@@ -130,7 +130,7 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
                  cryptoeq_data: tuple | None = None, usd_data: tuple | None = None,
                  mof_data: tuple | None = None, backstop_data: tuple | None = None,
                  cp_data: tuple | None = None, levtok_data: tuple | None = None,
-                 btcgold_data: tuple | None = None) -> dict:
+                 btcgold_data: tuple | None = None, cfpb_data: tuple | None = None) -> dict:
     """signals：可选，多策略注册表（qtw.strategies）用的信号函数 f(ind, idx, syms) -> {symbol: 逐根 {-1,0,1}}，
     替换默认双均线合成信号；执行、止损、仓位、费用与默认完全同一套。None = 默认策略 #1（逐字节不变）。
     btc_spot：可选，BTCUSDT 现货 K 线，只供 BTC 体制过滤（btc_regime_ma）使用、不参与交易。标的里没有 BTCUSDT 时，
@@ -384,6 +384,18 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         _gbl, GCS, _gf = BGC.block_mask(st, _om, _gk, _gb, _gx)
         bgc_info.update(blocked_short_bars=int(GCS.sum()), nan_bars=int(np.isnan(_gf).sum()), bars=int(len(idx)))
         DBS = np.asarray(DBS, dtype=bool) | GCS
+    # 可选 CFPB 加密诈骗投诉量体制闸门（cfpb_gate_enabled，默认关）：与引擎同一函数 cfpb_gate.block_mask；已知（日 + 31 天）的最新一日
+    # 28 日「Virtual currency / Fraud or scam」投诉和 > 其 90 日均值（flag=1）拦新开多、否则拦新开空（both）；并入 LGB / DBS
+    # （第 i 根开盘入场用 [i−1]，含反手）。cfpb_data = (UTC 日毫秒 连续, 当日诈骗投诉数) 可注入真实历史。
+    cf_info = {"enabled": bool(st.get("cfpb_gate_enabled", False))}
+    if cf_info["enabled"]:
+        from . import cfpb_gate as CFG
+        _om = pd.DatetimeIndex(pd.to_datetime(idx, utc=True)).as_unit("ms").asi8
+        _fk, _fv = (cfpb_data if cfpb_data is not None else (None, None))
+        FCL, FCS, _ff = CFG.block_mask(st, _om, _fk, _fv)
+        cf_info.update(blocked_long_bars=int(FCL.sum()), blocked_short_bars=int(FCS.sum()), nan_bars=int(np.isnan(_ff).sum()), bars=int(len(idx)))
+        LGB = np.asarray(LGB, dtype=bool) | FCL
+        DBS = np.asarray(DBS, dtype=bool) | FCS
     # 可选主流币成交额主导度闸门（voldom_gate_enabled，默认关）：与引擎同一函数 voldom_gate.block_mask；7 币池官方永续 4h 成交额中
     # BTC+ETH 的 n 根占比在前 window 根里的分位 p ≤ 1−q 拦新开多、p ≥ q 拦新开空（contra_both）；第 j 根用含第 j 根在内的成交量
     # （收盘时已知，与信号同一时刻），并入 LGB / DBS（第 i 根开盘入场用 [i−1]）。7 币不全时失败开放（不拦）。
@@ -938,6 +950,7 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         "backstop_gate": bg_info,
         "levtok_gate": lt_info,
         "btcgold_gate": bgc_info,
+        "cfpb_gate": cf_info,
         "voldom_gate": vd_info,
         "volfb_gate": fb_info,
         "gate_vote": gv_info,
