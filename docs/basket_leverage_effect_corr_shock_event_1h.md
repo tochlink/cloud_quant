@@ -1,9 +1,9 @@
 # 短线新族：8 币篮子「杠杆效应」相关（收益 → 未来波动）1h 冲击 → 8 币永续篮子（2026-11-29 ~06:25–06:40 PST，研究，不改默认；否决）
 
-- 选题与查重：docs/、STRATEGY_FORMULAS.md、output/research_*.csv（1,595 个）、scratch/ROTATION_LOCK.txt 中 `leverage effect / 杠杆效应 / spot-vol / return-vol corr / vol-return` 0 命中。与已测族的区别：
-  - `basket_realized_skew_shock_event_1h`（同期三阶矩 / 上下半方差，勿重测含各种偏度定义）——本族是**滞后交叉矩** corr(r_{t−1}, |r_t|)，衡量「涨 / 跌之后波动是否放大」，不是同期分布形状；
-  - `autocorr_regime_shock_event_1h`（收益自相关 corr(r_t, r_{t+1}) 给 1h 冲击选向）——本族是收益对**绝对收益 / 已实现方差**的相关，并直接作为事件触发；
-  - `vol_term_structure_inversion`、`hawkes_jump_intensity`、`tail_thickening_kurtosis`——都只看波动 / 跳跃强度，不看方向与波动的耦合。
+- **查重更正（重复测试，事后发现）**：选题时只用英文关键词（leverage effect / spot-vol / return-vol）检索，漏掉了中文「杠杆效应 / 波动反馈」。实际上 2026-11-28 ~08:40 PST 已测过同一「收益 → 后续波动」不对称机制：`docs/volatility_feedback_gate_4h.md`（逐币 corr(前一天收益, 随后一天绝对收益) → 默认 #1 4h 闸门，非先验 lf_coin_W90_q0.2_align 弱观察，纸面 8804 paper-volfb）。该文档的勿重测条款明确禁止「换 1h / 1d 周期、换 scope（单币 ↔ 篮子）、把 |r| 换成 r² 等」重测同一机制。因此本轮属于**勿重测范围内的重复测试**，不算新族；结果只作记录，不影响 8804 前向观察，也不据此改任何东西。下列「与已测族的区别」只对 skew / 自相关 / 波动期限 / Hawkes 成立：
+  - `basket_realized_skew_shock_event_1h`（同期三阶矩 / 上下半方差）——本族是滞后交叉矩 corr(r_{t−1}, |r_t|)；
+  - `autocorr_regime_shock_event_1h`（收益自相关给 1h 冲击选向）——本族是收益对绝对收益 / 已实现方差的相关；
+  - `vol_term_structure_inversion`、`hawkes_jump_intensity`、`tail_thickening_kurtosis`——只看波动 / 跳跃强度。
 - 预注册（任何 PnL 前锁定）：`scratch/levfx1h/PRE_REGISTER.json`，2026-11-29 06:25:30 PST，sha256 `38b13c4e…61972`，64 格。
 - 公式：
   - `r_t` = 8 币（同交易所 / 同币池）已收盘 1h 对数收益横截面均值（≥6 币有值）。
@@ -27,7 +27,7 @@
   - 先验：深未见、post、new8 post、Gate 全负，随机时点分位 OKX post 0.14，邻域 8 个变体 post 全负 → 否决。
   - 回退：OKX test −208.1（t−1.92）、gate_window −147.7 / Gate −160.9，new8 post −87.8（t−2.06），邻域 W1440 post −218.5 → 否决。
   - 同脚本基线（H48）：无条件做多 post OKX −29.1 / Gate −28.8；做空 +8.7 / +8.4。
-- 结论：**否决**，不实现、不进观察名单、不加模拟盘、不改默认，无代码改动。篮子收益对未来波动的耦合方向（杠杆效应 / 反向杠杆效应）骤变对未来 24–48h 篮子方向没有稳定信息；仅有的高分格是 2–3 笔样本、被平移安慰剂超过。
-- 勿重测：不要以同一机制换 W / k / z 窗 / H / 方向 / 高低侧 / 穿越或持续触发再测；不要换相关定义（滞后阶数、|r| / r² / 已实现方差 / Parkinson 波动、Spearman / Kendall、回归斜率代替相关）、换单币或 BTC / ETH 单币、换 15m / 4h 周期、换币池（new8 / 16 币）或改成 4h 默认书闸门再测。
+- 结论：**否决（且为重复测试）**，不实现、不进观察名单、不加模拟盘、不改默认，无代码改动。篮子收益对未来波动的耦合方向（杠杆效应 / 反向杠杆效应）骤变对未来 24–48h 篮子方向没有稳定信息；仅有的高分格是 2–3 笔样本、被平移安慰剂超过。
+- 勿重测：本机制已由 `docs/volatility_feedback_gate_4h.md` 覆盖，1h 篮子事件版本也已否决。不要以同一机制换 W / k / z 窗 / H / 方向 / 高低侧 / 穿越或持续触发再测；不要换相关定义（滞后阶数、|r| / r² / 已实现方差 / Parkinson 波动、Spearman / Kendall、回归斜率代替相关）、换单币或 BTC / ETH 单币、换 15m / 4h 周期、换币池（new8 / 16 币）或改成 4h 默认书闸门再测。
 - 文件：`scratch/levfx1h/{prereg,refresh,run,analyze}.py`、`PRE_REGISTER.json(.sha256)`、`score.csv`、`analyze.log`（研究脚本未推送）。
 - 下一轮（长线）：选一个未测过、官方历史足够的 4h 默认书闸门族，先查重。
