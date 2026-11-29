@@ -181,6 +181,8 @@ async def lifespan(_app: FastAPI):
     _ctaflow.start()
     from . import rotation_shadow as _rotation  # #28 单币特质急涨 → 做多其余币轮动影子（默认关；QTW_SHADOW_ROTATION=1 才启动，测试模式永不启动）
     _rotation.start()
+    from . import wkndrange_shadow as _wkndrange  # #29 周末区间首次突破 → 反向 8 币影子（默认关；QTW_SHADOW_WKNDRANGE=1 才启动，测试模式永不启动）
+    _wkndrange.start()
     if _kick_after_freeze not in stream._on_host_freeze:
         stream._on_host_freeze.append(_kick_after_freeze)
     stream.start()
@@ -248,6 +250,11 @@ async def lifespan(_app: FastAPI):
         try:
             from . import rotation_shadow
             rotation_shadow.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from . import wkndrange_shadow
+            wkndrange_shadow.stop()
         except Exception:  # noqa: BLE001
             pass
         worker.stop()
@@ -1033,6 +1040,13 @@ def shadow_rotation():
     """#28 idio_pump_rotation_1h 影子（默认关，只在 QTW_SHADOW_ROTATION=1 的纸面实例运行）。"""
     from . import rotation_shadow
     return ok(rotation_shadow.status())
+
+
+@app.get("/api/shadow/wkndrange")
+def shadow_wkndrange():
+    """#29 weekend_range_fade_1h 影子（默认关，只在 QTW_SHADOW_WKNDRANGE=1 的纸面实例运行）。"""
+    from . import wkndrange_shadow
+    return ok(wkndrange_shadow.status())
 
 
 @app.get("/api/shadow/dipcombo")
