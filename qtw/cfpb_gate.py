@@ -40,7 +40,7 @@ LAG_DAYS = 31
 FETCH_DAYS = 400
 REFRESH_SEC = 12 * 3600.0
 RETRY_SEC = 1800.0
-_LOCK = threading.Lock()
+_LOCK = globals().get("_LOCK") or threading.Lock()  # 热加载重载本模块时沿用同一把锁
 _MEM: dict = {}
 
 

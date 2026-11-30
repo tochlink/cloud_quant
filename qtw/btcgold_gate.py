@@ -37,7 +37,7 @@ D_MS = 86_400_000
 LAG_MS = 24 * 3_600_000
 REFRESH_SEC = 3600.0
 RETRY_SEC = 600.0
-_LOCK = threading.Lock()
+_LOCK = globals().get("_LOCK") or threading.Lock()  # 热加载重载本模块时沿用同一把锁
 _MEM: dict = {}
 
 
