@@ -330,6 +330,11 @@ def health():
             }
     except Exception:  # noqa: BLE001
         log.exception("health btc_perp snapshot failed")
+    try:
+        from . import hotreload
+        _stale = hotreload.stale_modules()
+    except Exception:  # noqa: BLE001
+        _stale = []
     return ok({
         "ok": True,
         "mode": "live" if S.live_armed(cfg) else "paper",
@@ -357,6 +362,8 @@ def health():
         "quotes_ws_fresh": st.get("quotes_ws_fresh"),
         "worker": {"running": bool(w.get("running"))},
         "persist_running": bool(_persist_thread and _persist_thread.is_alive()),
+        "code_restart_needed": bool(_stale),
+        "stale_modules": [m["module"] for m in _stale],
         "paper": paper,
         "btc_perp": btc_perp,
         "time": iso(utcnow()),

@@ -36,6 +36,8 @@ _stop = threading.Event()
 _thread: threading.Thread | None = None
 _snap: dict = {"params": None, "mtimes": {}}
 _lock = threading.Lock()
+_boot_mtimes: dict = {}   # 进程内首次看到的 qtw 模块文件修改时间（start() 时全量记录；之后懒加载的模块首次出现时记录）
+_stale_warned: set = set()
 
 
 def _flatten(d, prefix=""):
@@ -190,6 +192,47 @@ def check_once(kick: bool = True) -> dict:
     return out
 
 
+def _qtw_module_files() -> dict:
+    out = {}
+    for name, m in list(sys.modules.items()):
+        if not name.startswith("qtw") or m is None:
+            continue
+        f = getattr(m, "__file__", None)
+        if not f or not f.endswith(".py"):
+            continue
+        try:
+            out[name] = (f, os.path.getmtime(f))
+        except OSError:
+            continue
+    return out
+
+
+def snapshot_boot() -> None:
+    """记录本进程已加载的全部 qtw 模块文件的修改时间（启动时调用）。"""
+    for name, (_f, mt) in _qtw_module_files().items():
+        _boot_mtimes.setdefault(name, mt)
+
+
+def stale_modules() -> list[dict]:
+    """改过但热加载不覆盖的模块（engine / paper / app 等）：磁盘上的新代码要重启进程才生效。
+
+    只读检查，不重载、不重启、不碰账本。RELOADABLE 里的模块由 check_once 自动重载，不算在内。
+    """
+    from .timeutil import iso
+    from datetime import datetime, timezone
+    out = []
+    for name, (f, mt) in sorted(_qtw_module_files().items()):
+        b = _boot_mtimes.setdefault(name, mt)
+        if name in RELOADABLE or mt <= b:
+            continue
+        out.append({"module": name, "file": os.path.basename(f),
+                    "changed_at": iso(datetime.fromtimestamp(mt, tz=timezone.utc))})
+        if name not in _stale_warned:
+            _stale_warned.add(name)
+            log.warning("代码已更新但不可热加载：%s（%s）—— 需重启本实例才生效（账本 / 持仓从 SQLite 恢复）", name, os.path.basename(f))
+    return out
+
+
 def _loop():
     from . import settings as S
     while not _stop.is_set():
@@ -208,6 +251,7 @@ def start() -> None:
     if _thread and _thread.is_alive():
         return
     _stop.clear()
+    snapshot_boot()
     _state["running"] = True
     _thread = threading.Thread(target=_loop, name="qtw-hotreload", daemon=True)
     _thread.start()
@@ -222,4 +266,8 @@ def stop(timeout: float = 3.0) -> None:
 
 
 def status() -> dict:
-    return {**_state, "poll_sec": POLL_SEC, "modules": list(RELOADABLE)}
+    try:
+        stale = stale_modules()
+    except Exception:  # noqa: BLE001
+        stale = []
+    return {**_state, "poll_sec": POLL_SEC, "modules": list(RELOADABLE), "restart_needed": bool(stale), "stale_modules": stale}
