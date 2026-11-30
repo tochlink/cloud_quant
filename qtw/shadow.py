@@ -167,6 +167,40 @@ def _close(cfg, b, s, px, reason, when, src, extra: dict | None = None):
     return pnl
 
 
+def _maybe_win_extend(sid: str, spec: dict, b: dict, last: dict, now_close: pd.Timestamp, ev: list) -> None:
+    """#30 / #31「赢家延长」：事件单准时到期那根（now_close == 到期，非停机补平）按最新已收盘 K 线收盘价算整篮浮盈
+    cum = Σ d·qty·(close − entry) / Σ notional（不含费用 / 资金费，与研究 scratch/capext1h 一致）；cum > 0 → 本事件所有到期单
+    再持有 win_ext 根（只延长一次），否则照常到期平仓。停机后晚到（now_close > 到期）不延长，直接按原到期补平。"""
+    E = int(spec.get("win_ext") or 0)
+    if E <= 0 or not b["positions"]:
+        return
+    due = [s for s, p in b["positions"].items() if not p.get("win_ext_from") and event_expiry(sid, p) == now_close]
+    if not due:
+        return
+    num = den = 0.0
+    for s, p in b["positions"].items():
+        c = last.get(p["market"], {}).get(s)
+        if c is None:
+            continue
+        d = 1 if p["side"] == "long" else -1
+        num += d * p["qty"] * (float(c["close"]) - p["entry"])
+        den += abs(p["notional"])
+    if den <= 0:
+        return
+    cum = num / den
+    if cum <= 0:
+        b["last_win_ext"] = {"at": iso(now_close.to_pydatetime()), "cum": cum, "extended": False}
+        return
+    new_exp = iso((now_close + E * _bar_td(sid)).to_pydatetime())
+    for s in due:
+        p = b["positions"][s]
+        p["win_ext_from"] = p.get("expires_at") or iso(now_close.to_pydatetime())
+        p["win_ext_cum"] = cum
+        p["expires_at"] = new_exp
+    b["last_win_ext"] = {"at": iso(now_close.to_pydatetime()), "cum": cum, "extended": True, "new_expiry": new_exp}
+    ev.append(f"赢家延长：到期时篮子浮盈 {cum * 100:+.2f}% > 0 → {len(due)} 个币再持有 {E} 根，新到期 {new_exp}")
+
+
 def _mk_cn(side, mkt, verb):
     return f"{verb}{'多' if side == 'long' else '空'}·{'现货' if mkt == 'spot' else '永续'}"
 
@@ -201,6 +235,8 @@ def decide(sid: str, data: dict, cfg: dict, when: str | None = None, rows: dict 
         now_close = _ts(idx[-1]) + _bar_td(sid) if event and idx is not None and len(idx) else None
         if event and now_close is not None:
             _scan_missed(sid, b, sig_arr, idx, now_close, rows, ev)
+            if spec.get("win_ext"):
+                _maybe_win_extend(sid, spec, b, last, now_close, ev)
         for s in list(b["positions"]):
             p = b["positions"][s]
             want = {1: "long", -1: "short"}.get(sig.get(s, 0), "flat")

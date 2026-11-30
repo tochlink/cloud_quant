@@ -433,6 +433,22 @@ STRATEGIES: list[dict] = [
      "pnl_adapt": {"N": 3, "k": 0.5, "s": 0.02, "lo": 0.25, "hi": 1.5, "sgn": 1},
      "overrides": {"interval": "1h", "atr_stop_mult": 50.0, "name_vol_target": 0.0, "slow_ma": 150},
      "risk_overrides": {"max_weight_per_name": 0.0625, "max_risk_per_trade": 0.05}},
+    # #30 / #31：#14 / #13 同信号 + 到期时篮子浮盈 > 0 再持有 12 根（qtw/shadow.py::_maybe_win_extend；仅影子子账本，弱观察，纸面前向检验）
+    {"id": "capitulation_dvol_1h_wext", "no": 30, "name": "#14 + 到期浮盈延长 12h（短线 1h，弱观察）", "interval": "1h", "kind": "短线·事件",
+     "desc": "信号 / 入场 / 仓位 / 止损与 #14 完全相同；准时到期（入场 + 48 根）那根按已收盘价算整篮浮盈，> 0 则全篮再持有 12 根（只延长一次），"
+             "≤ 0 照常平仓；停机晚到不延长。研究非先验（先验「亏损延长」否决），OKX d8 train / test / post +221 / +201 / +327 vs 基线 +217 / +185 / +191 bps/笔，"
+             "new8 与 Gate 同向，但深历史增益仅 +3 bps、post 增益集中在 2026-08（docs/capitulation_conditional_hold_extension_1h.md）。",
+     "params": {"lookback": 24, "drop": 0.10, "hold": 48, "breadth": 0.875, "dvol_currency": "ETH", "dvol_window": 168, "dvol_z": 3.0},
+     "signal": sig_capitulation_dvol, "win_ext": 12,
+     "overrides": {"interval": "1h", "atr_stop_mult": 50.0, "name_vol_target": 0.0, "slow_ma": 150},
+     "risk_overrides": {"max_weight_per_name": 0.0625, "max_risk_per_trade": 0.05}},
+    {"id": "capitulation_1h_wext", "no": 31, "name": "#13 + 到期浮盈延长 12h（短线 1h，弱观察）", "interval": "1h", "kind": "短线·事件",
+     "desc": "信号 / 入场 / 仓位 / 止损与 #13 完全相同；准时到期（入场 + 24 根）那根整篮浮盈 > 0 则再持有 12 根（只延长一次），否则照常平仓；停机晚到不延长。"
+             "研究非先验：OKX d8 train / test / post +220 / +256 / +418 vs +194 / +211 / +255 bps/笔（28 / 18 / 3 笔），随机延长安慰剂分位 0.58 / 0.88 / 0.52"
+             "（docs/capitulation_conditional_hold_extension_1h.md）。",
+     "params": {"lookback": 24, "drop": 0.10, "hold": 24, "breadth": 0.875}, "signal": sig_capitulation, "win_ext": 12,
+     "overrides": {"interval": "1h", "atr_stop_mult": 50.0, "name_vol_target": 0.0, "slow_ma": 150},
+     "risk_overrides": {"max_weight_per_name": 0.0625, "max_risk_per_trade": 0.05}},
 ]
 BY_ID = {s["id"]: s for s in STRATEGIES}
 
@@ -517,6 +533,13 @@ _PNL_V = ("弱观察（短线，纸面对照，P&L 自适应仓位已被研究�
           "只进影子子账本做真实纸面对照（live 强制关）。CSV：output/research_pnl_adapter_capitulation_1h.csv。")
 VERDICTS.setdefault("capitulation_1h_pnl", {"status": "观察", "reason": _PNL_V})
 VERDICTS.setdefault("capitulation_dvol_1h_pnl", {"status": "观察", "reason": _PNL_V})
+_WEXT_V = ("弱观察（短线，纸面前向检验）。2026-11-30 研究（scratch/capext1h，预注册 18 格 sha 0a3fcf01…）：先验「到期亏损再持有 24h」"
+           "B14_Lfix_E24 0/8 否决、回退 B13_Lfix_E24 随机延长安慰剂分位 0.72 否决；非先验「到期浮盈 > 0 再持有 12h」Wfix_E12 在 #13 / #14 两本、"
+           "OKX d8 / new8 / Gate 8/8 切片均值不差于基线，#14 合并段随机延长安慰剂分位 OKX 0.94 / new8 1.00 / Gate 0.96，E6–E15 邻域 test / post 同向；"
+           "但深历史（< 2024-10-21）增益只有 +3 bps（安慰剂分位 0.82）、post 逐月 4 好 / 2 平 / 2 差且增益集中在 2026-08，不改 #13 / #14，只进影子子账本。"
+           "CSV：output/research_capitulation_conditional_hold_extension_1h.csv、output/research_capitulation_conditional_hold_extension_1h_posthoc.csv。")
+VERDICTS.setdefault("capitulation_dvol_1h_wext", {"status": "观察", "reason": _WEXT_V})
+VERDICTS.setdefault("capitulation_1h_wext", {"status": "观察", "reason": _WEXT_V})
 
 
 def strategy_cfg(cfg: dict, sid: str) -> dict:
