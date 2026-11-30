@@ -23,3 +23,13 @@ def _offline_lot_spec(monkeypatch, request):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_lots: 使用测试自己构造的 Lot，不打补丁")
+
+
+@pytest.fixture(autouse=True)
+def _offline_gap_sweep(monkeypatch, request):
+    """停机缺口止损补扫（engine.sweep_gap_stops）在单元测试里不访问交易所 K 线：默认返回空表、每个测试重置活跃时间。
+    需要验证补扫逻辑的测试自己注入 fetch / 打补丁。"""
+    import pandas as _pd
+    from qtw import engine as _eng
+    monkeypatch.setattr(_eng, "_gap_candles", lambda *a, **k: _pd.DataFrame(columns=["open_time", "open", "high", "low", "close", "volume"]))
+    monkeypatch.setitem(_eng._ALIVE, "ms", None)
