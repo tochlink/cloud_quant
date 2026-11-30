@@ -154,7 +154,8 @@ async def lifespan(_app: FastAPI):
     bk = engine.book(cfg)
     if bk.migrated:
         log.info("已把旧版 CSV 纸面账本迁移到 SQLite：%s", bk.migrated)
-    stream.on_quote(engine.mark_from_stream)
+    if _engine_mark not in stream._on_quote:
+        stream.on_quote(_engine_mark)  # 每次按名字查 engine.mark_from_stream：engine 热加载后用新函数
     if realtime.on_tick not in stream._on_quote:
         stream.on_quote(realtime.on_tick)
     stream.on_bar_close(realtime.on_bar_close)
@@ -283,6 +284,10 @@ app.include_router(_strategies_router)
 
 
 # ---------------- 状态 / 总览 ----------------
+def _engine_mark(q) -> None:
+    engine.mark_from_stream(q)
+
+
 @app.get("/api/status")
 def status():
     cfg = S.load()

@@ -40,9 +40,11 @@ from .timeutil import iso, la, sh, utcnow
 log = logging.getLogger(__name__)
 ADVICE = {1: "做多", -1: "做空", 0: "空仓"}
 MARKET_CN = {"spot": "现货", "perp": "USDT 永续", "-": "—"}
-_BOOK: PaperBook | None = None
-_BOOK_LOCK = threading.Lock()
-CYCLE_LOCK = threading.Lock()
+# 进程内运行状态：热加载（qtw/hotreload.py 重载本模块）时沿用同一对象 —— 账本、锁、计价标记、停机缺口起点都不重建，
+# 否则重载瞬间会出现第二个 PaperBook / 第二把周期锁。纯缓存（_SB_CACHE 等）重载后清空、按新代码重算。
+_BOOK: PaperBook | None = globals().get("_BOOK")
+_BOOK_LOCK = globals().get("_BOOK_LOCK") or threading.Lock()
+CYCLE_LOCK = globals().get("CYCLE_LOCK") or threading.Lock()
 
 
 def book(cfg: dict | None = None) -> PaperBook:
@@ -61,7 +63,7 @@ def book(cfg: dict | None = None) -> PaperBook:
         return _BOOK
 
 
-_MARK = {"venue": None, "dirty": False}
+_MARK = globals().get("_MARK") or {"venue": None, "dirty": False}
 
 
 def mark_from_stream(q) -> None:
@@ -237,7 +239,7 @@ def apply_funding(cfg: dict, bk) -> list[str]:
 # 区间与缺口相交的每一根）检查持仓止损是否在缺口内被触及；触及 → 立即按当前实时价平仓（原因仍记 ATR止损 / 保本止损，
 # 以便止损锁与回测一致），事件里写明缺口内哪根 K 线、极值与止损价。取不到 K 线 → 跳过该币（失败开放，维持原行为）。
 GAP_SWEEP_SEC = 900
-_ALIVE: dict = {"ms": None}
+_ALIVE: dict = globals().get("_ALIVE") or {"ms": None}
 _H_MS = 3_600_000
 
 
