@@ -433,6 +433,15 @@ def load() -> dict:
         if str(os.environ.get("QTW_CROWD_ES", "")).strip().lower() in ("1", "true", "yes", "on"):
             # 纸面前向检验实例（paper-xlstack）用环境变量强制 #10 仓位层（同侧拥挤上限 C5 m1.25 + ES 尾部厚度 W120 k2），与宏观投票叠加
             out["strategy"].update(side_crowd_cap=5.0, side_crowd_mult=1.25, name_es_w=120, name_es_k=2.0)
+        _asz = [x.strip() for x in str(os.environ.get("QTW_ADAPTIVE_SIZE", "")).split(",")]
+        if len(_asz) == 3 and _asz[0] in ("spread", "adx"):
+            # 纸面前向检验实例（paper-adxsize）用环境变量强制趋势强度仓位乘子，例 "adx,0.25,1.25"；格式不对 / 越界则忽略（保持已保存设置）
+            try:
+                _lo, _hi = float(_asz[1]), float(_asz[2])
+            except ValueError:
+                _lo = _hi = -1.0
+            if 0.1 <= _lo <= _hi <= 2.0:
+                out["strategy"].update(adaptive_size_mode=_asz[0], adaptive_size_lo=_lo, adaptive_size_hi=_hi)
         out["strategy"]["fast_exit_tf"] = "off"  # 已存的旧值（5m / 10m / 1d）也不生效，见 validate() 注释
         for k in ("live_enabled", "okx_demo", "gate_testnet"):  # 旧存档里的字符串 "false" 不能被当成 True（实盘闸门 / 模拟盘开关）
             out["live"][k] = _as_bool(out["live"].get(k, DEFAULTS["live"][k]))
