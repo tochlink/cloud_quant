@@ -33,6 +33,7 @@ from . import btcgold_gate as BGC
 from . import cfpb_gate as CFG
 from . import voldom_gate as VDG
 from . import volfb_gate as FBG
+from . import warmstart as WS
 from .strategy import bar_close_equity, btc_regime_blocks_long, regime_vote_lengths, combine, es_tail_mult, hedge_pair_mask, side_crowd_scales, indicators, last_cross, ls_parity_scales, market_of, name_vol_mult, port_vol_factor, side_of, trend_ok, chop_ok, elder_short_ok
 from .timeutil import iso, la, sh, utcnow
 
@@ -749,7 +750,8 @@ def vol_scaled_cfg(cfg: dict, bk) -> dict:
     """可选组合波动率目标（strategy.port_vol_target > 0 才生效，默认关闭）：
     用账本按 K 线周期分桶后的收盘权益，取最近 port_vol_lookback 根算 k = min(1, 目标/年化σ)，
     返回单笔风险上限、单币权重上限都 × k 的配置副本（总敞口上限不变；只缩不放）；
-    历史不足 lookback+1 根时 k = 1，与回测一致。已缩放过的配置原样返回。"""
+    历史不足 lookback+1 根时 k = 1，与回测一致。已缩放过的配置原样返回。
+    热启动账本（qtw/warmstart.py）在自己的历史前面接上回测的逐根收盘权益（其它账本 seed 为空，不变）。"""
     if "_pv_k" in cfg:
         return cfg
     st, rk = cfg["strategy"], cfg["risk"]
@@ -757,7 +759,7 @@ def vol_scaled_cfg(cfg: dict, bk) -> dict:
     k = 1.0
     if t > 0:
         ms = INTERVAL_MS[st["interval"]]
-        k = port_vol_factor(bar_close_equity(bk.ledger(), ms), t, int(st.get("port_vol_lookback", 180) or 180), BARS_PER_YEAR_MS / ms)
+        k = port_vol_factor(WS.seed_equity(bk) + bar_close_equity(bk.ledger(), ms), t, int(st.get("port_vol_lookback", 180) or 180), BARS_PER_YEAR_MS / ms)
     out = {**cfg, "_pv_k": k, "_pv_base_risk": rk}
     if k < 1.0:
         out["risk"] = {**rk, "max_risk_per_trade": float(rk["max_risk_per_trade"]) * k,
@@ -1556,12 +1558,21 @@ def run_cycle(cfg: dict | None = None, note: str = "") -> dict:
         from . import adaptive as AD
         cfg = AD.effective_cfg(cfg)  # 自动调参覆盖（热加载：每个周期都重新读取）
         bk = book(cfg)
+        warm_events = []
+        if WS.enabled(cfg) and WS.pending(bk):  # 可选热启动（默认关闭）：全新账本按同代码连续回测的当前持仓 / 止损锁初始化，只做一次
+            try:
+                wsig = compute_signals(cfg, with_quotes=False)
+                warm_events = WS.apply(cfg, bk, {r["symbol"]: r for r in wsig["rows"] if not r.get("error")}, _quote, lot_floor)
+            except Exception as e:  # noqa: BLE001 —— 热启动失败不开仓，下个周期重试；不回退到冷启动
+                log.warning("热启动失败：%s", e)
+                return {"time": iso(utcnow()), "time_la": la(utcnow()), "time_sh": sh(utcnow()), "events": [],
+                        "errors": {"warm_start": str(e)[:300]}, "snapshot": bk.snapshot("热启动失败，下个周期重试")}
         cfg = vol_scaled_cfg(cfg, bk)  # 可选组合波动率目标：入场与调仓的风险/权重上限 × k（默认关闭 k=1）
         venue, st, rk = cfg["venue"], cfg["strategy"], cfg["risk"]
         # 取消勾选但仍有持仓的币（deselect_policy=keep）：照常按信号 / 止损管理到离场，但不再新开（入场只看 cfg["symbols"]）
         extra = [s for s in bk.positions if s not in cfg["symbols"]]
         sig = compute_signals({**cfg, "symbols": list(cfg["symbols"]) + extra} if extra else cfg, with_quotes=False)
-        events, errors = [], dict(sig["errors"])
+        events, errors = list(warm_events), dict(sig["errors"])
         rows = {r["symbol"]: r for r in sig["rows"] if not r.get("error")}
         sweep_gap_stops(cfg, bk, events)  # 停机缺口内已触及的止损先补平（与回测同一状态：离场 + 锁定）
         # 1) 用最新公共价格给持仓计价

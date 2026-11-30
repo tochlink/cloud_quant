@@ -972,7 +972,8 @@ def run_backtest(data: dict[str, dict[str, pd.DataFrame]], cfg: dict, fast: dict
         "max_margin_used_pct": lev_stats["max_margin_pct"],
     }
     return {"summary": summary, "equity": ec.drop(columns=["peak"]), "bar_open_times": [pd.Timestamp(t).isoformat() for t in times],
-            "trades": pd.DataFrame([asdict(t) for t in closed + open_trades])}
+            "trades": pd.DataFrame([asdict(t) for t in closed + open_trades]),
+            "final_blocked": dict(blocked)}  # 最后一根收盘后仍在的止损锁（纸面热启动 qtw/warmstart.py 用）
 
 
 def btc_spot_for_regime(cfg: dict, data: dict, bars: int):
