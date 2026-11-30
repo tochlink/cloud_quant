@@ -35,7 +35,7 @@ REFRESH_SEC = 3600.0
 RETRY_SEC = 300.0
 BACKFILL_DAYS = 45
 FIRST_MS = 1639440000000  # 2021-12-14：OKX USDT 借贷利率公开历史起点附近
-_LOCK = threading.Lock()
+_LOCK = globals().get("_LOCK") or threading.Lock()  # 热加载重载本模块时沿用同一把锁
 _MEM: dict = {"t": 0.0, "rows": None, "err": "", "no_older": False}
 
 
