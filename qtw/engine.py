@@ -746,6 +746,49 @@ def _btc_regime_state(cfg: dict) -> dict:
 BARS_PER_YEAR_MS = 365 * 24 * 3600 * 1000
 
 
+_COLD_SEED_CACHE: dict = {}
+
+
+def cold_seed_tail(curve: list[float], own: list[float], lookback: int, book_equity: float) -> list[float]:
+    """纯函数：回测逐根收盘权益 curve（最后一根 = 最近已收盘）→ 接在账本自己 own 前面的那一段。
+    账本已覆盖最近 len(own) 根，所以取 curve 去掉最后 len(own) 根后的末尾 lookback + 1 − len(own) 根，
+    按「最后一根 = 账本第一根权益（无自身历史时 = 当前权益）」缩放，使接缝处没有虚假收益。"""
+    need = int(lookback) + 1 - len(own)
+    base = [float(x) for x in (curve[:-len(own)] if own else curve)]
+    if need <= 0 or not base or not base[-1] > 0:
+        return []
+    ref = float(own[0]) if own else float(book_equity)
+    f = ref / base[-1]
+    return [x * f for x in base[-need:]]
+
+
+def cold_vol_seed(cfg: dict, own: list[float], lookback: int, bk) -> list[float]:
+    """可选 strategy.port_vol_cold_seed（默认关闭；环境变量 QTW_PORT_VOL_COLD_SEED=1）：冷启动账本自身收盘权益不足
+    lookback + 1 根时，组合波动率目标 k 恒为 1，而连续运行的回测 k ≈ 0.80（≈1.25× 风险/权重上限，见
+    docs/coldstart_volk_seed_4h.md）。开启后用同代码连续回测（qtw/warmstart.backtest_state）的逐根收盘权益补足历史，
+    只影响 k，不开仓、不写库。每根 K 线最多回测一次（内存缓存，失败也缓存到下一根，返回 [] 即 k 按原规则）。"""
+    import json as _json
+    import time as _time
+    st = cfg["strategy"]
+    ms = INTERVAL_MS[st["interval"]]
+    key = (cfg.get("venue"), tuple(cfg.get("symbols") or []), _json.dumps(st, sort_keys=True, default=str),
+           _json.dumps(cfg.get("risk"), sort_keys=True, default=str), int(_time.time() * 1000) // ms)
+    curve = _COLD_SEED_CACHE.get(key)
+    if curve is None:
+        try:
+            curve = list(WS.backtest_state({**cfg, "strategy": {**st, "port_vol_cold_seed": False}}).get("equity_curve") or [])
+        except Exception as e:  # noqa: BLE001 —— 回测失败：本根不补历史（k 按原规则），下根重试
+            log.warning("冷启动波动率历史补足失败：%s", e)
+            curve = []
+        _COLD_SEED_CACHE.clear()
+        _COLD_SEED_CACHE[key] = curve
+    try:
+        eq = float(bk.equity())
+    except Exception:  # noqa: BLE001
+        eq = float(cfg["risk"].get("starting_equity_usdt", 1000) or 1000)
+    return cold_seed_tail(curve, own, lookback, eq)
+
+
 def vol_scaled_cfg(cfg: dict, bk) -> dict:
     """可选组合波动率目标（strategy.port_vol_target > 0 才生效，默认关闭）：
     用账本按 K 线周期分桶后的收盘权益，取最近 port_vol_lookback 根算 k = min(1, 目标/年化σ)，
@@ -759,7 +802,11 @@ def vol_scaled_cfg(cfg: dict, bk) -> dict:
     k = 1.0
     if t > 0:
         ms = INTERVAL_MS[st["interval"]]
-        k = port_vol_factor(WS.seed_equity(bk) + bar_close_equity(bk.ledger(), ms), t, int(st.get("port_vol_lookback", 180) or 180), BARS_PER_YEAR_MS / ms)
+        lb = int(st.get("port_vol_lookback", 180) or 180)
+        hist = WS.seed_equity(bk) + bar_close_equity(bk.ledger(), ms)
+        if st.get("port_vol_cold_seed") and len(hist) < lb + 1:
+            hist = cold_vol_seed(cfg, hist, lb, bk) + hist  # 可选（默认关）：冷启动账本用同代码连续回测的收盘权益补足波动率历史
+        k = port_vol_factor(hist, t, lb, BARS_PER_YEAR_MS / ms)
     out = {**cfg, "_pv_k": k, "_pv_base_risk": rk}
     if k < 1.0:
         out["risk"] = {**rk, "max_risk_per_trade": float(rk["max_risk_per_trade"]) * k,

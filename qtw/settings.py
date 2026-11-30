@@ -287,6 +287,10 @@ DEFAULTS: dict[str, Any] = {
         # （output/research_long_history_drawdown_equity_vol_throttle.csv、research_long_history_port_vol_target_robustness.csv）0=关闭
         "port_vol_target": 0.30,
         "port_vol_lookback": 180,
+        # 2026-11-30 01:30 PST 可选（默认关闭，环境变量 QTW_PORT_VOL_COLD_SEED=1）：冷启动账本自身 4h 收盘权益不足 181 根时
+        # 用同代码连续回测的收盘权益补足组合波动率历史（qtw/engine.cold_vol_seed），让新账本的 k 与回测一致（当前约 0.80 而不是 1）。
+        # 只改 k，不开仓。研究 docs/coldstart_volk_seed_4h.md / output/research_coldstart_volk_seed_4h.csv。
+        "port_vol_cold_seed": False,
         # 2026-11-10 14:10 新默认：单币波动率封顶。σ_s = 最近 name_vol_lookback 根 4h 对数收益年化标准差（多头用现货、空头用永续），
         # 单笔风险与单币权重上限再 × min(1, name_vol_target/σ_s)（叠加在组合波动率系数之上，只缩不放）。默认风险 5% 在 2×ATR 下几乎总被
         # 单币 20% 截住，原本接近等名义；封顶只压极高波动的币。Gate / OKX 4500 根：abs 0.6–0.7 × L 60–360 是平台，回撤 −23.5%→−19~−21%，
@@ -422,6 +426,8 @@ def load() -> dict:
         if len(_mv) == 2 and all(x.strip().isdigit() and 0 <= int(x) <= 7 for x in _mv):
             out["strategy"]["macro_vote_enabled"] = True  # 纸面前向检验实例（paper-macrovote）用环境变量强制宏观闸门分方向投票
             out["strategy"]["macro_vote_kl"], out["strategy"]["macro_vote_ks"] = int(_mv[0]), int(_mv[1])
+        if str(os.environ.get("QTW_PORT_VOL_COLD_SEED", "")).strip().lower() in ("1", "true", "yes", "on"):
+            out["strategy"]["port_vol_cold_seed"] = True  # 冷启动账本组合波动率历史用连续回测补足（默认关）
         if str(os.environ.get("QTW_PAPER_WARM_START", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["paper_warm_start"] = True  # 纸面前向检验实例（paper-warmstart）用环境变量强制热启动
         if str(os.environ.get("QTW_CROWD_ES", "")).strip().lower() in ("1", "true", "yes", "on"):
