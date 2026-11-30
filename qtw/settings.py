@@ -291,6 +291,13 @@ DEFAULTS: dict[str, Any] = {
         # 用同代码连续回测的收盘权益补足组合波动率历史（qtw/engine.cold_vol_seed），让新账本的 k 与回测一致（当前约 0.80 而不是 1）。
         # 只改 k，不开仓。研究 docs/coldstart_volk_seed_4h.md / output/research_coldstart_volk_seed_4h.csv。
         "port_vol_cold_seed": False,
+        # 2026-11-30 05:50 PST 可选（默认关闭，环境变量 QTW_GAP_AUDIT=1）：历史停机缺口止损补审（qtw/engine.gap_audit）。
+        # sweep_gap_stops 只补扫「本次启动前最后一次标记 → 现在」这一段缺口；在它上线之前已经结束的停机（例如 2026-11-23 13:56 →
+        # 11-27 14:48 UTC，8788/8789/8792 的 SOL / XRP 空单在 11-23 14:00 UTC 官方 1h 最高价已越过止损）永远不会被补扫，
+        # 重启也不会。打开后：按账本快照（paper_ledger）≥ 1 小时的空档识别持仓期内的停机段，用官方已收盘 1h K 线检查止损是否被触及；
+        # 触及 → 与 sweep_gap_stops 同口径按当前实时价平仓、记 ATR止损 / 保本止损、写止损锁（不回填历史成交、不改账本历史）。
+        # 不改信号 / 止损 / 定仓规则；只让持仓与止损锁状态回到与回测一致。纸面 vs 回测对账 docs/paper_vs_backtest_20261130.md。
+        "gap_audit": False,
         # 2026-11-10 14:10 新默认：单币波动率封顶。σ_s = 最近 name_vol_lookback 根 4h 对数收益年化标准差（多头用现货、空头用永续），
         # 单笔风险与单币权重上限再 × min(1, name_vol_target/σ_s)（叠加在组合波动率系数之上，只缩不放）。默认风险 5% 在 2×ATR 下几乎总被
         # 单币 20% 截住，原本接近等名义；封顶只压极高波动的币。Gate / OKX 4500 根：abs 0.6–0.7 × L 60–360 是平台，回撤 −23.5%→−19~−21%，
@@ -428,6 +435,8 @@ def load() -> dict:
             out["strategy"]["macro_vote_kl"], out["strategy"]["macro_vote_ks"] = int(_mv[0]), int(_mv[1])
         if str(os.environ.get("QTW_PORT_VOL_COLD_SEED", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["port_vol_cold_seed"] = True  # 冷启动账本组合波动率历史用连续回测补足（默认关）
+        if str(os.environ.get("QTW_GAP_AUDIT", "")).strip().lower() in ("1", "true", "yes", "on"):
+            out["strategy"]["gap_audit"] = True  # 历史停机缺口止损补审（默认关）
         if str(os.environ.get("QTW_PAPER_WARM_START", "")).strip().lower() in ("1", "true", "yes", "on"):
             out["strategy"]["paper_warm_start"] = True  # 纸面前向检验实例（paper-warmstart）用环境变量强制热启动
         if str(os.environ.get("QTW_CROWD_ES", "")).strip().lower() in ("1", "true", "yes", "on"):
@@ -753,6 +762,7 @@ def validate(s: dict) -> dict:
     if not 0 <= st["direction_bias_band"] <= 1:
         raise ValueError("方向偏置带宽需在 0–1 之间（0.1 = BTC 高于体制线 10% 才只做多）")
     st["auto_retune"] = _as_bool(st.get("auto_retune", False))
+    st["gap_audit"] = _as_bool(st.get("gap_audit", False))
     st["retune_every_days"] = int(st.get("retune_every_days", 30) or 30)
     if not 7 <= st["retune_every_days"] <= 180:
         raise ValueError("自动调参间隔需在 7–180 天之间")

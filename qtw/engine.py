@@ -295,6 +295,93 @@ def gap_stop_hits(bk, venue: str, since_ms: int, now_ms: int, fetch=None) -> dic
     return out
 
 
+GAP_AUDIT_MIN_SEC = 3600   # 账本快照空档 ≥ 1 小时 = 进程没在跑（运行中每几分钟到半小时至少写一次快照）
+
+
+def ledger_offline_gaps(bk, until_ms: int, min_sec: int = GAP_AUDIT_MIN_SEC) -> list[tuple[int, int]]:
+    """paper_ledger 相邻两次快照间隔 ≥ min_sec 的空档 [(起 ms, 止 ms)]，只取止点 ≤ until_ms 的（之后的由 sweep_gap_stops 管）。"""
+    ts = [m for m in (_ms(r["time"]) for r in bk._q("SELECT time FROM paper_ledger ORDER BY id")) if m]
+    ts.sort()
+    return [(a, b) for a, b in zip(ts, ts[1:]) if b - a >= min_sec * 1000 and b <= until_ms]
+
+
+def gap_audit_hits(bk, venue: str, gaps: list[tuple[int, int]], now_ms: int, fetch=None) -> dict:
+    """历史停机段内官方 1h K 线是否触及各持仓止损（只看入场之后的停机段）。返回 {symbol: {bar, extreme, stop, gap}}。
+    保本已移动的仓位用初始止损判定（更宽，越过它则当时无论哪个止损生效都已触发）。"""
+    fetch = fetch or _gap_candles
+    out = {}
+    for s, p in list(bk.positions.items()):
+        e0 = _ms(p.entry_time)
+        mine = [(max(a, e0 or a), b) for a, b in gaps if b > (e0 or a)]
+        mine = [(a, b) for a, b in mine if b - a >= GAP_SWEEP_SEC * 1000]
+        if not mine:
+            continue
+        try:
+            df = fetch(venue, s, p.market, min(a for a, _ in mine), now_ms)
+        except Exception as e:  # noqa: BLE001 —— 拿不到官方 K 线：不猜，维持原持仓
+            log.warning("历史停机缺口止损补审 %s K 线获取失败：%s", s, e)
+            continue
+        if df is None or len(df) == 0:
+            continue
+        ot = pd.to_datetime(df["open_time"], utc=True)
+        om = ((ot - pd.Timestamp(0, tz="UTC")) // pd.Timedelta(milliseconds=1)).to_numpy(dtype="int64")
+        stop = float(p.init_stop if getattr(p, "be_moved", False) and getattr(p, "init_stop", None) else p.stop_price)
+        col = "high" if p.side == "short" else "low"
+        vals = df[col].astype(float).to_numpy()
+        for a, b in mine:
+            m = (om + _H_MS > a) & (om < b)
+            idx = [i for i in range(len(om)) if m[i] and (vals[i] >= stop if p.side == "short" else vals[i] <= stop)]
+            if idx:
+                i = idx[0]
+                out[s] = {"bar": iso(pd.Timestamp(df["open_time"].iloc[i]).to_pydatetime()), "extreme": float(vals[i]),
+                          "stop": stop, "gap": (iso(pd.Timestamp(a, unit="ms", tz="UTC").to_pydatetime()),
+                                                iso(pd.Timestamp(b, unit="ms", tz="UTC").to_pydatetime()))}
+                break
+    return out
+
+
+def _close_gap_hits(cfg: dict, bk, hits: dict, label: str) -> list[str]:
+    venue = cfg["venue"]
+    new: list[str] = []
+    for s, h in hits.items():
+        p = bk.positions.get(s)
+        if p is None:
+            continue
+        try:
+            px, kind, q = _quote(venue, s, p.market)
+        except MarketDataError as e:
+            log.warning("%s %s 报价失败，暂不平：%s", label, s, e)
+            continue
+        why = "保本止损" if p.be_moved else "ATR止损"
+        bk.blocks[s] = p.direction
+        qty, side, mkt = p.qty, p.side, p.market
+        pnl = bk.close(s, px, kind, why, venue, data_source=q.data_source, price_time=iso(q.ts))
+        _route(cfg, s, mkt, "close_long" if side == "long" else "close_short", qty, px)
+        gap = f"（停机 {h['gap'][0]} → {h['gap'][1]}）" if h.get("gap") else ""
+        new.append(f"{s} 平{('多' if side == 'long' else '空')} {qty:.6g} @ {px:g}（{why}·{label}{gap}：官方 1h K 线 {h['bar']} "
+                   f"{'最高' if side == 'short' else '最低'} {h['extreme']:g} 已越过止损 {h['stop']:g}，按当前实时价平，盈亏 {pnl:+.2f}）")
+    return new
+
+
+def gap_audit(cfg: dict, bk, events: list, now_ms: int | None = None, fetch=None) -> list[str]:
+    """CYCLE_LOCK 已持有。可选（strategy.gap_audit，默认关）：持仓期内已结束的历史停机段补审止损。
+    每个进程只做一次（打开开关后的第一次周期 / 止损轮询）；结果按当前实时价平仓 + 止损锁，与 sweep_gap_stops 同口径。"""
+    if not (cfg.get("strategy") or {}).get("gap_audit", False) or _ALIVE.get("audited"):
+        return []
+    now_ms = int(now_ms if now_ms is not None else utcnow().timestamp() * 1000)
+    _ALIVE["audited"] = now_ms
+    if not bk.positions:
+        return []
+    gaps = ledger_offline_gaps(bk, now_ms)
+    if not gaps:
+        return []
+    new = _close_gap_hits(cfg, bk, gap_audit_hits(bk, cfg["venue"], gaps, now_ms, fetch), "历史停机缺口补审")
+    if new:
+        log.warning("历史停机缺口止损补审：%s", "；".join(new))
+    events.extend(new)
+    return new
+
+
 def sweep_gap_stops(cfg: dict, bk, events: list, now_ms: int | None = None, fetch=None) -> list[str]:
     """CYCLE_LOCK 已持有。距上次活跃超过 GAP_SWEEP_SEC → 补扫缺口内的止损触及并按当前实时价补平。返回新增事件。"""
     now_ms = int(now_ms if now_ms is not None else utcnow().timestamp() * 1000)
@@ -302,24 +389,7 @@ def sweep_gap_stops(cfg: dict, bk, events: list, now_ms: int | None = None, fetc
     _ALIVE["ms"] = now_ms
     if since is None or not bk.positions or now_ms - int(since) < GAP_SWEEP_SEC * 1000:
         return []
-    venue = cfg["venue"]
-    new: list[str] = []
-    for s, h in gap_stop_hits(bk, venue, int(since), now_ms, fetch).items():
-        p = bk.positions.get(s)
-        if p is None:
-            continue
-        try:
-            px, kind, q = _quote(venue, s, p.market)
-        except MarketDataError as e:
-            log.warning("停机缺口止损补扫 %s 报价失败，暂不平：%s", s, e)
-            continue
-        why = "保本止损" if p.be_moved else "ATR止损"
-        bk.blocks[s] = p.direction
-        qty, side, mkt = p.qty, p.side, p.market
-        pnl = bk.close(s, px, kind, why, venue, data_source=q.data_source, price_time=iso(q.ts))
-        _route(cfg, s, mkt, "close_long" if side == "long" else "close_short", qty, px)
-        new.append(f"{s} 平{('多' if side == 'long' else '空')} {qty:.6g} @ {px:g}（{why}·停机缺口补平：官方 1h K 线 {h['bar']} "
-                   f"{'最高' if side == 'short' else '最低'} {h['extreme']:g} 已越过止损 {h['stop']:g}，按当前实时价平，盈亏 {pnl:+.2f}）")
+    new = _close_gap_hits(cfg, bk, gap_stop_hits(bk, cfg["venue"], int(since), now_ms, fetch), "停机缺口补平")
     if new:
         log.warning("停机缺口（%.1f 小时）止损补扫：%s", (now_ms - int(since)) / _H_MS, "；".join(new))
     events.extend(new)
@@ -339,6 +409,7 @@ def poll_stops(cfg: dict | None = None) -> list[str]:
         bk = book(cfg)
         venue = cfg["venue"]
         sweep_gap_stops(cfg, bk, events)
+        gap_audit(cfg, bk, events)
         if not bk.positions:
             if events:
                 bk.snapshot("；".join(events)[:240])
@@ -1624,6 +1695,7 @@ def run_cycle(cfg: dict | None = None, note: str = "") -> dict:
         events, errors = list(warm_events), dict(sig["errors"])
         rows = {r["symbol"]: r for r in sig["rows"] if not r.get("error")}
         sweep_gap_stops(cfg, bk, events)  # 停机缺口内已触及的止损先补平（与回测同一状态：离场 + 锁定）
+        gap_audit(cfg, bk, events)  # 可选（默认关）：持仓期内更早、已结束的停机段补审止损
         # 1) 用最新公共价格给持仓计价
         prices = {}
         for s, p in list(bk.positions.items()):
